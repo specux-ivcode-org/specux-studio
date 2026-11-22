@@ -72,7 +72,9 @@ const EDITOR_ASSETS = new Set([
   "/browser/ThemeEditor.mjs",
   "/browser/TemplateMarkupRenderer.mjs",
   "/browser/WorkspaceViewRenderer.mjs",
-  "/browser/WorkflowEditor.mjs"
+  "/browser/WorkflowEditor.mjs",
+  "/browser/WorkflowEdgeRouter.mjs",
+  "/browser/WorkflowGraphModel.mjs"
 ]);
 const SHARED_ASSETS = new Set([
   "/shared/yaml.mjs",

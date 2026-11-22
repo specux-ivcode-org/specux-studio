@@ -627,25 +627,32 @@ export class SpecEditor {
   }
 
   /** Returns the preview instance paths affected by the current spec focus. */
-  getPreviewFocusContext(instancePath, instances) {
-    const focusPath = Array.isArray(instancePath) && instancePath.length
-      ? JSON.stringify(instancePath)
-      : null;
+  getPreviewFocusContext(instancePaths, instances) {
+    const focusPaths = Array.isArray(instancePaths?.[0])
+      ? instancePaths
+      : Array.isArray(instancePaths) && instancePaths.length
+        ? [instancePaths]
+        : [];
+    const focusPathSet = new Set(focusPaths.map((path) => JSON.stringify(path)));
+    const focusPrefixes = focusPaths.map((path) => JSON.stringify(path).slice(0, -1));
     const ancestorPaths = new Set();
-    if (focusPath) {
-      for (let length = 1; length < instancePath.length; length += 1) {
-        ancestorPaths.add(JSON.stringify(instancePath.slice(0, length)));
+    for (const focusPath of focusPaths) {
+      for (let length = 1; length < focusPath.length; length += 1) {
+        ancestorPaths.add(JSON.stringify(focusPath.slice(0, length)));
       }
     }
-    const focusTarget = focusPath
-      ? instances.find(({ element }) => element.dataset.instancePath === focusPath)?.element
-      : null;
+    const focusTargets = focusPaths.map((path) => {
+      const focusPath = JSON.stringify(path);
+      return instances.find(({ element }) =>
+        element.dataset.instancePath === focusPath
+      )?.element;
+    }).filter(Boolean);
     return {
-      focusPath,
-      focusPrefix: focusPath?.slice(0, -1),
+      focusPathSet,
+      focusPrefixes,
       ancestorPaths,
-      focusBounds: focusTarget?.getBoundingClientRect?.(),
-      isInsideFocusArea: (element) => this.isInsideFocusArea(element, focusTarget)
+      isInsideFocusArea: (element) =>
+        focusTargets.some((focusTarget) => this.isInsideFocusArea(element, focusTarget))
     };
   }
 
@@ -673,15 +680,16 @@ export class SpecEditor {
 
   /** Applies the preview focus to the current editor state. */
   applyPreviewFocus(element, parentInstance, focus, dimmedBranches) {
-    if (!focus.focusPath) return;
+    if (!focus.focusPathSet.size) return;
     const path = element.dataset.instancePath;
-    if (path === focus.focusPath) {
+    if (focus.focusPathSet.has(path)) {
       element.classList.add("spec-focus-target");
       element.style.setProperty("z-index", "1");
       element.style.setProperty("transition", "filter 180ms ease");
     } else if (focus.ancestorPaths.has(path)) {
       element.classList.add("spec-focus-ancestor");
-    } else if (focus.focusPrefix && path.startsWith(`${focus.focusPrefix},`)) {
+    } else if (typeof path === "string" &&
+        focus.focusPrefixes.some((prefix) => path.startsWith(`${prefix},`))) {
       element.classList.add("spec-focus-descendant");
     } else if (!focus.isInsideFocusArea(element) &&
         (!parentInstance || !dimmedBranches.has(parentInstance))) {

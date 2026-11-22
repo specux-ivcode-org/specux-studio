@@ -1,0 +1,6 @@
+name: New Screen
+description: ""
+layers:
+  - id: base
+    name: Base
+materials: []

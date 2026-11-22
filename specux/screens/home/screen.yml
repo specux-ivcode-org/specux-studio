@@ -1070,11 +1070,17 @@ materials:
       font-weight: 750
     position:
       x: 217
-      y: 696
+      y: 694
     size:
       width: 34
       height: 34
     rotation: 0
+    scale: 1
+    affine:
+      a: 1
+      b: 0
+      c: 0
+      d: 1
   - id: coffee-merchant
     layer: base
     src: materials/label.stml
@@ -1084,12 +1090,18 @@ materials:
       font-size: 12
       font-weight: 750
     position:
-      x: 267
+      x: 268
       y: 689
     size:
-      width: 390
-      height: 25
+      width: 414
+      height: 29
     rotation: 0
+    scale: 1
+    affine:
+      a: 1
+      b: 0
+      c: 0
+      d: 1
   - id: coffee-detail
     layer: base
     src: materials/label.stml
@@ -1162,12 +1174,18 @@ materials:
       font-weight: 700
       text-align: right
     position:
-      x: 1276
+      x: 1290
       y: 410
     size:
       width: 30
       height: 25
     rotation: 0
+    scale: 1
+    affine:
+      a: 1
+      b: 0
+      c: 0
+      d: 1
   - id: goal-icon
     layer: base
     src: materials/avatar.stml

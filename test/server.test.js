@@ -134,6 +134,10 @@ async function withServer(run) {
     "export class WorkflowEditor {}\n"
   );
   await fs.writeFile(
+    path.join(rootDirectory, "browser", "WorkflowGraphModel.mjs"),
+    "export function parseWorkflowGraph() {}\n"
+  );
+  await fs.writeFile(
     path.join(rootDirectory, "browser", "MaterialCanvas.mjs"),
     "export class MaterialCanvas {}\n"
   );
@@ -221,6 +225,9 @@ test("serves the editor root and the example project", async () => {
     const splitViewLayoutModule = await fetch(`${baseUrl}/browser/SplitViewLayout.mjs`);
     const themeEditorModule = await fetch(`${baseUrl}/browser/ThemeEditor.mjs`);
     const workflowEditorModule = await fetch(`${baseUrl}/browser/WorkflowEditor.mjs`);
+    const workflowGraphModelModule = await fetch(
+      `${baseUrl}/browser/WorkflowGraphModel.mjs`
+    );
     const mermaidModule = await fetch(`${baseUrl}/vendor/mermaid/mermaid.esm.min.mjs`);
     const workspaceViewRendererModule = await fetch(`${baseUrl}/browser/WorkspaceViewRenderer.mjs`);
     const templateMarkupRendererModule = await fetch(`${baseUrl}/browser/TemplateMarkupRenderer.mjs`);
@@ -309,6 +316,7 @@ test("serves the editor root and the example project", async () => {
     assert.equal(splitViewLayoutModule.status, 200);
     assert.equal(themeEditorModule.status, 200);
     assert.equal(workflowEditorModule.status, 200);
+    assert.equal(workflowGraphModelModule.status, 200);
     const specIcon = await fetch(`${baseUrl}/icons/spec-icon.svg`);
     assert.equal(specIcon.status, 200);
     assert.match(specIcon.headers.get("content-type"), /image\/svg\+xml/);

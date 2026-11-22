@@ -112,7 +112,7 @@ test("detects Mermaid entry points in vertex source order", async () => {
   ].join("\n")), []);
 });
 
-test("selects the first entry point and warns when there is no entry point", async () => {
+test("selects the source-order start in a cycle and warns only when no node exists", async () => {
   const mermaid = (await import("mermaid")).default;
   mermaid.initialize({ startOnLoad: false });
   const classes = new Set();
@@ -166,8 +166,12 @@ test("selects the first entry point and warns when there is no entry point", asy
     "first --> second",
     "second --> first"
   ].join("\n"));
+  assert.equal(state.selectedWorkflowNodeId, "first");
+  assert.equal(classes.has("selected"), true);
+  assert.doesNotMatch(status.textContent, /no entry point/);
+
+  await editor.selectInitialWorkflowNode(new Map(), "flowchart TD");
   assert.equal(state.selectedWorkflowNodeId, null);
-  assert.equal(classes.has("selected"), false);
   assert.match(status.textContent, /no entry point/);
 });
 

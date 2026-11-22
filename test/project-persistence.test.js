@@ -45,6 +45,7 @@ function createPersistenceHarness(overrides = {}) {
     byId: (id) => id === "autosave-status" ? status
         : { disabled: false },
     showEditorMessage() {},
+    renderInspector() {},
     renderNavigation() {},
     setScreenYamlStatus() {},
     fetcher: async () => ({ ok: true, json: async () => ({ saved: ["project.yml"] }) }),
@@ -91,6 +92,23 @@ test("shows icon-only autosave states without manual save or reset controls", as
     "Autosave needs attention: External file changes need review"
   );
   assert.equal(harness.status.attributes["aria-busy"], "false");
+});
+
+test("refreshes inspector controls when saving starts and finishes", async () => {
+  let inspectorRenders = 0;
+  const harness = await createPersistenceHarness({
+    services: {
+      renderInspector() { inspectorRenders += 1; }
+    }
+  });
+
+  harness.persistence.setSavingUi(true);
+  assert.equal(harness.state.isSaving, true);
+  assert.equal(inspectorRenders, 1);
+
+  harness.persistence.setSavingUi(false);
+  assert.equal(harness.state.isSaving, false);
+  assert.equal(inspectorRenders, 2);
 });
 
 test("debounces autosave but enforces a maximum wait during continuous edits", async () => {

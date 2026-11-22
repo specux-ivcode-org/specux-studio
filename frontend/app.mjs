@@ -85,6 +85,7 @@ let viewingWorkflow = false;
 let activeWorkflowPath = null;
 let workflowScreenIndex = 0;
 let selectedWorkflowNodeId = null;
+let selectedWorkflowEdgeId = null;
 let workflowViewMode = "split";
 let activeSpecPath = null;
 let activeSpecScreenFile = null;
@@ -544,6 +545,10 @@ const editorNavigation = new EditorNavigation({
     get activePreviewStateIds() { return activePreviewStateIds; },
     set viewingMaterialFile(value) { viewingMaterialFile = value; },
     get activeInstancePath() { return activeInstancePath; },
+    set activeInstancePath(value) {
+      activeInstancePath = value;
+      activeInstancePaths = value.length ? [value] : [];
+    },
     get activeInstancePaths() { return activeInstancePaths; },
     set activeInstancePaths(value) { activeInstancePaths = value; },
     get createdSpecDrafts() { return createdSpecDrafts; },
@@ -754,6 +759,9 @@ workflowEditor = new WorkflowEditor({
     get activeScreenIndex() { return activeScreenIndex; },
     get projectFilePaths() { return projectFilePaths; },
     set projectFilePaths(value) { projectFilePaths = value; },
+    get specSources() { return specSources; },
+    get createdSpecDrafts() { return createdSpecDrafts; },
+    get createdSpecFiles() { return createdSpecFiles; },
     get workflowSources() { return workflowSources; },
     get createdWorkflowFiles() { return createdWorkflowFiles; },
     get invalidWorkflowFiles() { return invalidWorkflowFiles; },
@@ -769,6 +777,8 @@ workflowEditor = new WorkflowEditor({
     set workflowViewMode(value) { workflowViewMode = value; },
     get selectedWorkflowNodeId() { return selectedWorkflowNodeId; },
     set selectedWorkflowNodeId(value) { selectedWorkflowNodeId = value; },
+    get selectedWorkflowEdgeId() { return selectedWorkflowEdgeId; },
+    set selectedWorkflowEdgeId(value) { selectedWorkflowEdgeId = value; },
     get isSaving() { return isSaving; }
   },
   services: {
@@ -776,6 +786,7 @@ workflowEditor = new WorkflowEditor({
     prompt: (message, value) => window.prompt(message, value),
     confirm: (message) => window.confirm(message),
     fetcher: (url, options) => fetch(url, options),
+    loadText,
     safeProjectUrl,
     validation: sharedValidation,
     projectFileTree,
@@ -787,7 +798,10 @@ workflowEditor = new WorkflowEditor({
     renderInspector,
     markEdited,
     markDeleted,
+    beginEditTransaction,
+    endEditTransaction,
     exitWorkflowMode: async () => {
+      workflowEditor.setWorkflowPlacementPicking(false);
       if (workflowSpecReturnContext) await returnToWorkflowAfterSpec();
       await editorNavigation.closePrimaryDock();
     },
@@ -913,7 +927,11 @@ const inspectorRenderer = new InspectorRenderer({
     get activeSpecInstancePath() { return activeSpecInstancePath; },
     get activeSpecWorkflowPath() { return activeSpecWorkflowPath; },
     get activeSpecWorkflowNodeId() { return activeSpecWorkflowNodeId; },
+    get activeWorkflowPath() { return activeWorkflowPath; },
+    get selectedWorkflowNodeId() { return selectedWorkflowNodeId; },
+    get selectedWorkflowEdgeId() { return selectedWorkflowEdgeId; },
     get workflowSources() { return workflowSources; },
+    get projectFilePaths() { return projectFilePaths; },
     get viewingPreviewState() { return viewingPreviewState; },
     get viewingProject() { return viewingProject; },
     get viewingTheme() { return viewingTheme; },
@@ -928,6 +946,28 @@ const inspectorRenderer = new InspectorRenderer({
     getActivePreviewStateId,
     getScreenPreviewStates,
     appendEditableField,
+    canRenderWorkflowNodeProperties: () =>
+      workflowEditor.canRenderGraphEditingControls(),
+    canEditWorkflowDescription: () =>
+      workflowEditor.canEditWorkflowDescription(),
+    isWorkflowGraphEditingEnabled: () => workflowEditor.isGraphEditingEnabled(),
+    isWorkflowStartNode: (nodeId) => workflowEditor.isWorkflowStartNode(nodeId),
+    updateWorkflowEdgeLabel: (edgeId, label) =>
+      workflowEditor.updateWorkflowEdgeLabel(edgeId, label),
+    updateWorkflowDescription: (description) =>
+      workflowEditor.updateWorkflowDescription(description),
+    updateWorkflowNodeLabel: (label) =>
+      workflowEditor.updateSelectedWorkflowNodeLabel(label),
+    updateWorkflowNodeScreen: (screenId) =>
+      workflowEditor.updateSelectedWorkflowNodeScreen(screenId),
+    updateWorkflowNodeState: (stateId) =>
+      workflowEditor.updateSelectedWorkflowNodeState(stateId),
+    isWorkflowPlacementPicking: () =>
+      workflowEditor.isWorkflowPlacementPicking(),
+    toggleWorkflowPlacementPicking: () =>
+      workflowEditor.toggleWorkflowPlacementPicking(),
+    removeWorkflowPlacementTarget: (placementId) =>
+      workflowEditor.removeSelectedPlacementTarget(placementId),
     renamePreviewState,
     describePreviewState,
     switchPreviewState,
@@ -1526,6 +1566,7 @@ function applyLoadedProject(loaded) {
   activeWorkflowPath = null;
   workflowScreenIndex = 0;
   selectedWorkflowNodeId = null;
+  selectedWorkflowEdgeId = null;
   workflowViewMode = "split";
   activeSpecPath = null;
   activeSpecScreenFile = null;
@@ -2216,7 +2257,6 @@ async function showWorkflowNode(link, ownerScreenIndex, workflowPath) {
   await editorNavigation.navigateToReferencedScreen(screenIndex, "workflow", {
     previewStateSelected: false
   });
-  specEditor.updatePreviewFocus(activeInstancePath);
 
   screenAnnotationController.setEnabled(false);
   viewingWorkflow = true;
@@ -2228,6 +2268,7 @@ async function showWorkflowNode(link, ownerScreenIndex, workflowPath) {
   updateNavigationSelection();
   renderInspector();
   await centerPreviewTarget(null, instancePaths, true);
+  specEditor.updatePreviewFocus(instancePaths);
 }
 
 /** Centers the selected placement or Screen in the preview. */
@@ -2403,6 +2444,7 @@ async function returnToWorkflowAfterSpec() {
   activeWorkflowPath = context.workflowPath;
   workflowScreenIndex = context.workflowScreenIndex;
   selectedWorkflowNodeId = null;
+  selectedWorkflowEdgeId = null;
   workflowViewMode = context.workflowViewMode;
   viewingWorkflow = true;
   await renderScreen(activeScreenIndex, { preserveWorkflow: true });
@@ -3028,8 +3070,14 @@ function setEditableSelectOptions(input, value, options) {
   placeholder.value = "";
   placeholder.disabled = true;
   input.append(placeholder);
-  for (const optionValue of options.selectOptions) {
-    const option = element("option", "", String(optionValue));
+  for (const optionEntry of options.selectOptions) {
+    const optionValue = typeof optionEntry === "object"
+      ? optionEntry.value
+      : optionEntry;
+    const optionLabel = typeof optionEntry === "object"
+      ? optionEntry.label
+      : optionEntry;
+    const option = element("option", "", String(optionLabel));
     option.value = String(optionValue);
     input.append(option);
   }
@@ -3102,6 +3150,7 @@ function appendEditableField(parent, label, value, onChange, options = {}) {
   const inputId = options.id || `editor-field-${editorFieldId++}`;
   input.id = inputId;
   if (options.required) input.required = true;
+  if (options.disabled) input.disabled = true;
   configureEditableField(wrapper, input, label, value, inputId, options);
   input.addEventListener("change", () => {
     handleEditableFieldChange(input, onChange, options);

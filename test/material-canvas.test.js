@@ -1209,6 +1209,7 @@ test("shows one-line layers above placements for the selected layer", async () =
   const visibilityCalls = [];
   let activeStateId = "default";
   const screen = {
+    id: "home",
     layers: [{ id: "overlay", name: "Overlay" }, { id: "base", name: "Base" }],
     materials: [
       { id: "title", layer: "overlay" },
@@ -1261,7 +1262,25 @@ test("shows one-line layers above placements for the selected layer", async () =
     child.className === "layer-delete-button"
   ));
   assert.equal(placementList.children[0].dataset.materialIndex, "1");
-  assert.equal(placementList.children[0].children.length, 5);
+  assert.equal(placementList.children[0].children.length, 6);
+  const workflowTargetHandle = placementList.children[0].children.find((child) =>
+    child.className === "workflow-target-drag-handle"
+  );
+  const workflowTargetTransfer = {
+    setData(type, value) { this[type] = value; }
+  };
+  workflowTargetHandle.listeners.get("dragstart")({
+    dataTransfer: workflowTargetTransfer
+  });
+  assert.deepEqual(
+    JSON.parse(workflowTargetTransfer["application/x-specux-workflow-target"]),
+    {
+      kind: "placement",
+      screenId: "home",
+      stateId: "default",
+      placementId: "background"
+    }
+  );
   assert.equal(previousSelectedPlacement.disabled, false);
   assert.equal(nextSelectedPlacement.disabled, false);
   assert.equal(previousSelectedPlacement.attributes.get("aria-label"), "Previous selected placement");
@@ -1500,6 +1519,7 @@ test("separates Screen properties from state controls and resets one state chang
   const screen = {
     file: "screens/home/screen.yml",
     data: {
+      id: "home",
       name: "Home",
       description: "The home screen.",
       layers: [{ id: "base", name: "Base" }],
@@ -1619,6 +1639,9 @@ test("separates Screen properties from state controls and resets one state chang
   assert.equal(stateList.children[0].children[0].textContent, "Default");
   assert.equal(stateList.children[0].children.length, 1);
   assert.equal(stateList.children[1].children.length, 1);
+  assert.equal(stateList.children.some((row) =>
+    row.children.some((child) => child.className === "workflow-target-drag-handle")
+  ), false);
   const defaultDeleteState = findElement(panel, (node) =>
     node.attributes.get("aria-label") === "Delete selected Screen State"
   );

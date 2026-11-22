@@ -6,4 +6,6 @@ screens:
     file: screens/home/screen.yml
   - id: sign-in
     file: screens/sign-in/screen.yml
+  - id: new-screen
+    file: screens/new-screen/screen.yml
 theme: theme.yml

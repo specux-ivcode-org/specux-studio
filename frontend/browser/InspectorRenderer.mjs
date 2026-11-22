@@ -1,12 +1,19 @@
 import { BASE_LAYER_ID } from "../../shared/ScreenLayers.mjs";
 import {
+  getScreenPlacementIdPath,
   getScaleComponents,
   isScreenGroup,
   serializeScale
 } from "../../shared/ScreenGroups.mjs";
+import {
+  getWorkflowHeaderDescription,
+  parseWorkflowClickDirectives
+} from "./WorkflowEditor.mjs";
+import { parseWorkflowGraph } from "./WorkflowGraphModel.mjs";
 
 const LAYER_DRAG_TYPE = "application/x-specux-layer";
 const MATERIAL_DRAG_TYPE = "application/x-specux-material";
+const WORKFLOW_TARGET_DRAG_TYPE = "application/x-specux-workflow-target";
 
 /** Builds the inspector panel for the active project or editor selection. */
 export class InspectorRenderer {
@@ -48,8 +55,14 @@ export class InspectorRenderer {
         panel,
         state.materialFiles.get(state.activeMaterialFilePath)
       );
-    } else if (state.viewingWorkflow && !this.keepScreenDetails) {
-      this.renderWorkflowPreviewDetails(panel);
+    } else if (state.viewingWorkflow) {
+      if (state.selectedWorkflowEdgeId) {
+        this.renderSelectedWorkflowEdgeDetails(panel);
+      } else if (state.selectedWorkflowNodeId) {
+        this.renderSelectedWorkflowNodeDetails(panel);
+      } else {
+        this.renderWorkflowDetails(panel);
+      }
     } else {
       this.renderActiveScreenDetails(panel);
     }
@@ -99,25 +112,337 @@ export class InspectorRenderer {
     if (placements) placements.scrollTop = scrollPositions.placements;
   }
 
-  /** Renders the workflow preview details from the current editor data. */
-  renderWorkflowPreviewDetails(panel) {
+  /** Renders identity and target details for the selected workflow node. */
+  renderSelectedWorkflowNodeDetails(panel) {
     const { state, services } = this;
-    const screenEntry = state.screens[state.activeScreenIndex];
-    if (!screenEntry?.data) return;
-    this.appendSection(panel, "Workflow preview");
-    panel.append(services.element(
-      "p",
-      "readonly-label",
-      "This Screen preview is read-only. It shows the Screen linked from the selected Workflow node."
-    ));
-    this.appendDetail(panel, "Screen", screenEntry.data.name || screenEntry.data.id);
-    if (state.activeInstancePath.length) {
-      const instance = services.getInstanceAtPath(
-        { data: screenEntry.data },
-        state.activeInstancePath
+    const nodeId = state.selectedWorkflowNodeId;
+    if (!nodeId) return null;
+    const source = state.workflowSources?.get(state.activeWorkflowPath) || "";
+    const graph = parseWorkflowGraph(source);
+    if (!graph.editable) return null;
+    const node = graph.nodes.find((candidate) => candidate.id === nodeId);
+    if (!node) return null;
+
+    this.appendSection(panel, "Selected workflow node");
+    if (this.canEditWorkflowNodeProperties()) {
+      services.appendEditableField(
+        panel,
+        "Label",
+        node.label,
+        (value) => services.updateWorkflowNodeLabel(value),
+        {
+          id: "workflow-node-label",
+          required: true,
+          disabled: !this.isWorkflowNodeEditable()
+        }
       );
-      if (instance) this.appendDetail(panel, "Placement", instance.id);
+    } else {
+      this.appendDetail(panel, "Label", node.label);
     }
+    this.appendDetail(panel, "Node ID", node.id);
+    const target = this.renderWorkflowNodeTargetDetails(panel, node.id, source);
+    this.renderWorkflowNodeEdges(panel, graph, node.id);
+    return target;
+  }
+
+  /** Renders editable properties for the selected workflow edge. */
+  renderSelectedWorkflowEdgeDetails(panel) {
+    const { state, services } = this;
+    const source = state.workflowSources?.get(state.activeWorkflowPath) || "";
+    const graph = parseWorkflowGraph(source);
+    if (!graph.editable) return null;
+    const edge = graph.edges.find((candidate) =>
+      candidate.id === state.selectedWorkflowEdgeId
+    );
+    if (!edge) return null;
+    const nodeLabels = new Map(
+      graph.nodes.map((node) => [node.id, node.label || node.id])
+    );
+    this.appendSection(panel, "Selected workflow edge");
+    if (services.appendEditableField) {
+      services.appendEditableField(
+        panel,
+        "Label",
+        edge.label,
+        (value) => services.updateWorkflowEdgeLabel(edge.id, value),
+        {
+          id: "workflow-edge-label",
+          disabled: services.isWorkflowGraphEditingEnabled?.() === false
+        }
+      );
+    } else {
+      this.appendDetail(panel, "Label", edge.label || "Unlabeled edge");
+    }
+    this.appendDetail(panel, "From", nodeLabels.get(edge.source) || edge.source);
+    this.appendDetail(panel, "To", nodeLabels.get(edge.target) || edge.target);
+    return edge;
+  }
+
+  /** Renders general properties for the active workflow when no node is selected. */
+  renderWorkflowDetails(panel) {
+    const { state, services } = this;
+    const workflowPath = state.activeWorkflowPath;
+    const source = state.workflowSources?.get(workflowPath) || "";
+    const description = getWorkflowHeaderDescription(source);
+    this.appendSection(panel, "Workflow");
+    this.appendDetail(panel, "File", workflowPath || "Unavailable");
+    if (services.appendEditableField && services.updateWorkflowDescription) {
+      services.appendEditableField(
+        panel,
+        "Description",
+        description,
+        (value) => services.updateWorkflowDescription(value),
+        {
+          id: "workflow-description",
+          multiline: true,
+          disabled: services.canEditWorkflowDescription?.() === false
+        }
+      );
+    } else {
+      this.appendDetail(panel, "Description", description);
+    }
+  }
+
+  /** Returns whether workflow node editing controls belong in Properties. */
+  canEditWorkflowNodeProperties() {
+    const { services } = this;
+    if (!services.appendEditableField) return false;
+    if (services.canRenderWorkflowNodeProperties) {
+      return services.canRenderWorkflowNodeProperties();
+    }
+    return services.isWorkflowGraphEditingEnabled?.() !== false;
+  }
+
+  /** Returns whether workflow node Properties inputs are currently enabled. */
+  isWorkflowNodeEditable() {
+    return this.services.isWorkflowGraphEditingEnabled?.() !== false;
+  }
+
+  /** Renders the selected node's parsed Screen and placement target. */
+  renderWorkflowNodeTargetDetails(panel, nodeId, source) {
+    const { services } = this;
+    let parsed;
+    try {
+      parsed = parseWorkflowClickDirectives(source);
+    } catch (error) {
+      this.appendDetail(panel, "Target", error.message || String(error));
+      return null;
+    }
+    const warning = parsed.warnings.get(nodeId);
+    if (warning) {
+      this.appendDetail(panel, "Target", warning);
+      return null;
+    }
+    const target = parsed.links.get(nodeId);
+    if (this.canEditWorkflowNodeProperties()) {
+      this.renderEditableWorkflowNodeTargetDetails(panel, target, nodeId);
+    } else if (target) {
+      this.renderReadOnlyWorkflowNodeTargetDetails(panel, target);
+    } else this.appendDetail(panel, "Target", "No Screen target");
+    this.renderWorkflowPlacementDetails(panel, target, nodeId);
+    return target || null;
+  }
+
+  /** Renders placement targets as removable badges with a linked-preview Add action. */
+  renderWorkflowPlacementDetails(panel, target, nodeId) {
+    const { services } = this;
+    const editable = this.canEditWorkflowNodeProperties() &&
+      this.isWorkflowNodeEditable();
+    const picking = services.isWorkflowPlacementPicking?.() === true;
+    const value = services.element("div", "detail-value workflow-placement-value");
+    const badges = services.element("div", "workflow-placement-badges");
+    const placementIds = target?.placementIds || [];
+    if (!placementIds.length) {
+      badges.append(services.element(
+        "span",
+        "workflow-placement-empty",
+        target ? "Whole Screen" : "Choose a Screen first"
+      ));
+    } else {
+      for (const placementId of placementIds) {
+        badges.append(this.renderWorkflowPlacementBadge(placementId, nodeId, editable));
+      }
+    }
+
+    const add = this.renderWorkflowPlacementPickerAction(editable, picking, target);
+    const header = services.element("div", "workflow-placement-header");
+    header.append(services.element("div", "detail-label", "Placements"), add);
+    value.append(header, badges);
+    if (picking) {
+      value.append(services.element(
+        "div",
+        "workflow-placement-picker-hint",
+        "Click placements in the Screen preview to add them."
+      ));
+    }
+    panel.append(value);
+  }
+
+  /** Renders the Add/Done action for linked-preview placement picking. */
+  renderWorkflowPlacementPickerAction(editable, picking, target) {
+    const { services } = this;
+    const add = services.element("button", "workflow-placement-add", picking ? "Done" : "Add");
+    add.type = "button";
+    add.disabled = !editable || !target;
+    add.setAttribute("aria-pressed", String(picking));
+    add.setAttribute("aria-label", picking ? "Finish adding placements" : "Add placement");
+    add.title = picking
+      ? "Finish adding placements"
+      : "Select placements from the Screen preview";
+    add.addEventListener("click", () => services.toggleWorkflowPlacementPicking?.());
+    return add;
+  }
+
+  /** Renders one placement badge with a removal action. */
+  renderWorkflowPlacementBadge(placementId, nodeId, editable) {
+    const { services } = this;
+    const badge = services.element("span", "workflow-placement-badge");
+    badge.append(services.element("span", "", placementId));
+    const remove = services.element("button", "workflow-placement-remove", "×");
+    remove.type = "button";
+    remove.disabled = !editable;
+    remove.title = `Remove ${placementId}`;
+    remove.setAttribute(
+      "aria-label",
+      `Remove placement ${placementId} from workflow node ${nodeId}`
+    );
+    remove.addEventListener("click", () =>
+      services.removeWorkflowPlacementTarget?.(placementId)
+    );
+    badge.append(remove);
+    return badge;
+  }
+
+  /** Lists incoming and outgoing edges for the selected workflow node. */
+  renderWorkflowNodeEdges(panel, graph, nodeId) {
+    const nodeLabels = new Map(graph.nodes.map((node) => [node.id, node.label || node.id]));
+    const outgoing = graph.edges.filter((edge) => edge.source === nodeId);
+    const incoming = graph.edges.filter((edge) => edge.target === nodeId);
+    this.renderWorkflowNodeEdgeGroup(
+      panel,
+      "Outgoing edges",
+      outgoing,
+      (edge) => nodeLabels.get(edge.target) || edge.target,
+      true
+    );
+    this.renderWorkflowNodeEdgeGroup(
+      panel,
+      "Incoming edges",
+      incoming,
+      (edge) => nodeLabels.get(edge.source) || edge.source,
+      false
+    );
+  }
+
+  /** Renders an edge group as a list of directed edge-label/node rows. */
+  renderWorkflowNodeEdgeGroup(panel, title, edges, getOtherNodeLabel, edgeLabelFirst) {
+    if (!edges.length) return;
+    const { services } = this;
+    const box = services.element("section", "screen-property-box workflow-edge-box");
+    const header = services.element("div", "screen-editor-box-header");
+    header.append(services.element("h3", "screen-editor-box-title", title));
+    const list = services.element("div", "workflow-edge-list");
+    list.setAttribute("role", "list");
+    list.setAttribute("aria-label", title);
+    for (const edge of edges) {
+      const edgeLabel = edge.label || "Unlabeled edge";
+      const nodeLabel = getOtherNodeLabel(edge);
+      const primary = edgeLabelFirst ? edgeLabel : nodeLabel;
+      const value = edgeLabelFirst ? nodeLabel : edgeLabel;
+      const row = services.element("div", "preview-state-override-row workflow-edge-row");
+      row.setAttribute("role", "listitem");
+      const primaryLabel = services.element("span", "workflow-edge-primary", primary);
+      primaryLabel.title = primary;
+      const valueLabel = services.element("span", "workflow-edge-value", value);
+      valueLabel.title = value;
+      row.append(primaryLabel, valueLabel);
+      list.append(row);
+    }
+    box.append(header, list);
+    panel.append(box);
+  }
+
+  /** Renders editable Screen and state controls for the selected workflow node. */
+  renderEditableWorkflowNodeTargetDetails(panel, target, nodeId) {
+    const { state, services } = this;
+    const screenOptions = state.screens.map((entry) => ({
+      value: entry.id,
+      label: entry.data?.name && entry.data.name !== entry.id
+        ? `${entry.data.name} (${entry.id})`
+        : entry.id
+    }));
+    if (target && !screenOptions.some((option) => option.value === target.screenId)) {
+      screenOptions.push({ value: target.screenId, label: target.screenId });
+    }
+    this.renderWorkflowNodeScreenProperty(panel, target, nodeId, screenOptions);
+    const targetScreen = state.screens.find((entry) => entry.id === target?.screenId);
+    const stateOptions = targetScreen?.data
+      ? services.getScreenPreviewStates(targetScreen.data).map((previewState) => ({
+        value: previewState.id,
+        label: previewState.name && previewState.name !== previewState.id &&
+          previewState.id !== "default"
+          ? `${previewState.name} (${previewState.id})`
+          : previewState.name || previewState.id
+      }))
+      : [{ value: "default", label: "Default" }];
+    const selectedStateId = target?.stateId || "default";
+    if (target && !stateOptions.some((option) => option.value === selectedStateId)) {
+      stateOptions.push({ value: selectedStateId, label: selectedStateId });
+    }
+    services.appendEditableField(
+      panel,
+      "Screen State",
+      selectedStateId,
+      (stateId) => services.updateWorkflowNodeState(stateId),
+      {
+        id: "workflow-node-screen-state",
+        selectOptions: stateOptions,
+        disabled: !target || !this.isWorkflowNodeEditable()
+      }
+    );
+  }
+
+  /** Renders the Screen property as fixed for the Workflow start node. */
+  renderWorkflowNodeScreenProperty(panel, target, nodeId, screenOptions) {
+    const { services } = this;
+    if (services.isWorkflowStartNode?.(nodeId)) {
+      const screenLabel = screenOptions.find((option) =>
+        option.value === target?.screenId
+      )?.label || target?.screenId || "No Screen target";
+      this.appendDetail(panel, "Screen", screenLabel);
+      panel.append(services.element(
+        "p",
+        "readonly-label",
+        "The start node must use this Workflow's owning Screen."
+      ));
+      return;
+    }
+
+    services.appendEditableField(
+      panel,
+      "Screen",
+      target?.screenId || "",
+      (screenId) => services.updateWorkflowNodeScreen(screenId),
+      {
+        id: "workflow-node-screen",
+        selectOptions: screenOptions,
+        disabled: !this.isWorkflowNodeEditable()
+      }
+    );
+  }
+
+  /** Renders read-only Screen and state details for the selected workflow node. */
+  renderReadOnlyWorkflowNodeTargetDetails(panel, target) {
+    const screen = this.state.screens.find((entry) => entry.id === target.screenId);
+    const screenName = screen?.data?.name;
+    this.appendDetail(
+      panel,
+      "Screen",
+      screenName && screenName !== target.screenId
+        ? `${screenName} (${target.screenId})`
+        : target.screenId
+    );
+    this.appendDetail(panel, "Screen State", target.stateId || "default");
   }
 
   /** Renders the screen editor details from the current editor data. */
@@ -810,6 +1135,18 @@ export class InspectorRenderer {
       row,
       !context.structureEditable
     ));
+    const placementId = getScreenPlacementIdPath(
+      context.screen.materials || [],
+      path
+    )?.join(".");
+    if (placementId) {
+      row.append(this.createWorkflowTargetDragHandle({
+        kind: "placement",
+        screenId: context.screen.id,
+        stateId: context.activeStateId,
+        placementId
+      }, `Drag ${placementId} target to a workflow node`));
+    }
     if (group) row.append(this.createPlacementExpandButton(material, context));
     row.append(this.createPlacementSelectButton(material, path, group, row));
     row.append(this.createPlacementVisibilityButton(material, context));
@@ -989,6 +1326,25 @@ export class InspectorRenderer {
     handle.addEventListener("dragend", () => {
       row.classList.toggle("is-dragging", false);
       this.clearDropIndicators();
+    });
+    return handle;
+  }
+
+  /** Creates a drag source for attaching a Screen target to a workflow node. */
+  createWorkflowTargetDragHandle(target, label) {
+    const handle = this.services.element(
+      "button",
+      "workflow-target-drag-handle",
+      "↗"
+    );
+    handle.type = "button";
+    handle.draggable = true;
+    handle.title = label;
+    handle.setAttribute("aria-label", label);
+    handle.addEventListener("dragstart", (event) => {
+      if (!event.dataTransfer) return;
+      event.dataTransfer.setData(WORKFLOW_TARGET_DRAG_TYPE, JSON.stringify(target));
+      event.dataTransfer.effectAllowed = "copy";
     });
     return handle;
   }

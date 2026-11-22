@@ -15,5 +15,8 @@ attributes:
     type: string
     default: 1px
     overridable: true
+preview-size:
+  width: 101
+  height: 24
 ---
 <div class="material-visual" style="justify-content:center"><div style="width:${attributes.line-width};height:${attributes.line-height};background:${attributes.color}"></div></div>

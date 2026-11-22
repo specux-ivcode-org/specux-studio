@@ -46,8 +46,8 @@ test("preserves and reports specs whose Workflow nodes were removed", async () =
   assert.equal(statusClasses.has("warning"), true);
 });
 
-/** The workflow inspector shows placement details without exposing editing controls. */
-test("workflow inspector exposes read-only placement context", async () => {
+/** The workflow inspector does not duplicate linked Screen details from the canvas. */
+test("workflow inspector omits the redundant Screen preview summary", async () => {
   const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
   const panel = {
     children: [],
@@ -71,6 +71,12 @@ test("workflow inspector exposes read-only placement context", async () => {
   const renderer = new InspectorRenderer({
     state: {
       viewingWorkflow: true,
+      selectedWorkflowNodeId: null,
+      activeWorkflowPath: "screens/home/workflows/main.mmd",
+      workflowSources: new Map([[
+        "screens/home/workflows/main.mmd",
+        "---\nWorkflow description\nKeep this guidance.\n---\nflowchart LR"
+      ]]),
       screens: [{ data: { id: "home", name: "Home" } }],
       activeScreenIndex: 0,
       activeInstancePath: [0]
@@ -89,9 +95,14 @@ test("workflow inspector exposes read-only placement context", async () => {
     child,
     ...(child.children || [])
   ]);
-  assert.ok(rendered.some((node) => node.textContent === "This Screen preview is read-only. It shows the Screen linked from the selected Workflow node."));
-  assert.ok(rendered.some((node) => node.textContent === "save-button"));
-  assert.equal(rendered.some((node) => node.tagName === "button" || node.tagName === "input"), false);
+  assert.ok(rendered.some((child) => child.textContent === "Workflow"));
+  assert.ok(rendered.some((child) => child.textContent === "File"));
+  assert.ok(rendered.some((child) => child.textContent === "screens/home/workflows/main.mmd"));
+  assert.ok(rendered.some((child) => child.textContent === "Description"));
+  assert.ok(rendered.some((child) =>
+    child.textContent.includes("Workflow description")
+  ));
+  assert.equal(rendered.some((child) => child.textContent === "Screen"), false);
 });
 
 /** Workflow URLs are decoded into the linked Screen, workflow, and optional node context. */
@@ -270,28 +281,13 @@ test("parses explicit SpecUX workflow links", async () => {
     const heading = { textContent: "Preview" };
     const attributes = new Map();
     const nodeClasses = new Set();
-    const insetShapes = [];
     let nodeBounds = {
       left: 180, right: 220, top: 220, bottom: 240, width: 40, height: 20
-    };
-    const basicShape = {
-      getBBox: () => ({ x: -76, y: -22.5, width: 152, height: 45 }),
-      getAttribute: () => null,
-      cloneNode: () => ({
-        attributes: new Map(),
-        setAttribute(name, value) { this.attributes.set(name, value); },
-        removeAttribute(name) { this.attributes.delete(name); },
-        remove() { this.removed = true; }
-      })
     };
     const node = {
       id: "",
       getAttribute: () => null,
       classList: { add: (name) => nodeClasses.add(name) },
-      querySelector: (selector) => selector === ".basic" ? basicShape : null,
-      querySelectorAll: (selector) =>
-        selector === ".workflow-node-focus-inset" ? insetShapes : [],
-      appendChild(shape) { insetShapes.push(shape); },
       getBoundingClientRect: () => nodeBounds
     };
     const preview = {
@@ -364,13 +360,6 @@ test("parses explicit SpecUX workflow links", async () => {
 
     assert.equal(preview.hidden, false);
     assert.equal(nodeClasses.has("selected"), true);
-    assert.equal(insetShapes.length, 1);
-    assert.equal(
-      insetShapes[0].attributes.get("class"),
-      "workflow-node-focus-inset"
-    );
-    assert.match(insetShapes[0].attributes.get("transform"), /scale\(0\./);
-    assert.equal(insetShapes[0].attributes.get("pointer-events"), "none");
     assert.equal(classes.has("spec-workflow-preview-active"), true);
     assert.equal(heading.textContent, `Workflow: ${workflowPath}`);
     assert.match(attributes.get("aria-label"), /focused on node "saveItem"/);
@@ -389,7 +378,6 @@ test("parses explicit SpecUX workflow links", async () => {
     });
 
     editor.setNodeSelectionHighlight(node, false);
-    assert.equal(insetShapes.every((shape) => shape.removed), true);
     editor.clearSpecReferencePreview();
     assert.equal(preview.hidden, true);
     assert.equal(preview.innerHTML, "");

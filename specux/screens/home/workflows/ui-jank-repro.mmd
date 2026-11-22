@@ -1,0 +1,15 @@
+flowchart TD
+  start["Start"]:::workflowRoot
+new-step["New step"]
+new-step-2["New step"]
+start --> new-step
+start --> new-step-2
+new-step --> new-step-2
+new-step --> start
+new-step-2 --> new-step
+start --> new-step-2
+new-step-2 --> new-step
+new-step-2 --> new-step
+new-step-2 --> start
+start --> new-step
+  classDef workflowRoot stroke-width:2.5px;

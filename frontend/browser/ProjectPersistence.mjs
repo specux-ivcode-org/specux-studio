@@ -585,6 +585,7 @@ export class ProjectPersistence {
     if (isSaving) this.setPersistenceStatus("saving", "Saving changes");
     this.services.byId("spec-source").disabled = isSaving;
     this.updateSaveControls();
+    this.services.renderInspector?.();
   }
 
   /** Reconciles saved file versions with the current dirty-file state. */

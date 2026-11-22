@@ -145,6 +145,46 @@ test("focuses an Element spec target and dims unrelated preview branches", async
   assert.equal(insideSelectedArea.style.getPropertyValue("filter"), "");
 });
 
+/** Workflow multi-selection keeps every attached placement clear and dims unrelated branches. */
+test("focuses all selected workflow placements while dimming unrelated preview branches", async () => {
+  const { SpecEditor } = await import("../frontend/browser/SpecEditor.mjs");
+  const selectedSaveChild = createInstance([0, "dialog", 0, "label", 0]);
+  const selectedSave = createInstance(
+    [0, "dialog", 0],
+    [],
+    { children: [selectedSaveChild] }
+  );
+  const selectedCancel = createInstance([0, "dialog", 1]);
+  const sibling = createInstance([0, "background", 0]);
+  const ancestor = createInstance(
+    [0],
+    [],
+    { children: [selectedSave, selectedCancel, sibling] }
+  );
+  const unrelated = createInstance([1]);
+  const preview = { children: [ancestor, unrelated] };
+  const editor = new SpecEditor({
+    state: {},
+    services: createEditorServices(preview)
+  });
+
+  editor.updatePreviewFocus([
+    [0, "dialog", 0],
+    [0, "dialog", 1]
+  ]);
+
+  assert.equal(ancestor.classList.contains("spec-focus-ancestor"), true);
+  assert.equal(ancestor.style.getPropertyValue("filter"), "");
+  assert.equal(selectedSave.classList.contains("spec-focus-target"), true);
+  assert.equal(selectedSave.style.getPropertyValue("filter"), "");
+  assert.equal(selectedCancel.classList.contains("spec-focus-target"), true);
+  assert.equal(selectedCancel.style.getPropertyValue("filter"), "");
+  assert.equal(selectedSaveChild.classList.contains("spec-focus-descendant"), true);
+  assert.equal(selectedSaveChild.style.getPropertyValue("filter"), "");
+  assert.equal(sibling.style.getPropertyValue("filter"), "blur(1.5px)");
+  assert.equal(unrelated.style.getPropertyValue("filter"), "blur(1.5px)");
+});
+
 /** The source overlay marks both the linked text and the Markdown section that contains it. */
 test("highlights the selected Spec link and its section in the source overlay", async () => {
   const { SpecEditor } = await import("../frontend/browser/SpecEditor.mjs");

@@ -1,6 +1,22 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
+function createInspectorElement(tagName, className = "", textContent = "") {
+  const attributes = new Map();
+  const listeners = new Map();
+  return {
+    tagName,
+    className,
+    textContent,
+    children: [],
+    attributes,
+    listeners,
+    append(...children) { this.children.push(...children); },
+    setAttribute(name, value) { attributes.set(name, value); },
+    addEventListener(type, listener) { listeners.set(type, listener); }
+  };
+}
+
 /** Screen Details exposes two tabs and combines all contextual content in Properties. */
 test("combines Screen State and spec/workflow details in the Properties tab", async () => {
   const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
@@ -338,7 +354,7 @@ test("renders inspector content without a generic Details heading", async () => 
   assert.deepEqual(panel.children, [{ tagName: "section", className: "project-details" }]);
 });
 
-test("keeps Screen Details visible while opening a workflow from the selector", async () => {
+test("shows general workflow Details when no node is selected", async () => {
   const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
   const panel = {
     children: [],
@@ -354,6 +370,7 @@ test("keeps Screen Details visible while opening a workflow from the selector", 
       viewingSpec: false,
       viewingMaterialFile: false,
       viewingWorkflow: true,
+      selectedWorkflowNodeId: null,
       screens: [{ data: { materials: [] } }],
       activeScreenIndex: 0,
       activeInstancePath: [],
@@ -366,14 +383,511 @@ test("keeps Screen Details visible while opening a workflow from the selector", 
   });
   renderer.renderScreenEditorDetails = (target) =>
     target.append({ className: "screen-details" });
-  renderer.renderWorkflowPreviewDetails = (target) =>
-    target.append({ className: "workflow-preview-details" });
+  renderer.renderSelectedWorkflowNodeDetails = (target) =>
+    target.append({ className: "workflow-node-details" });
+  renderer.renderWorkflowDetails = (target) =>
+    target.append({ className: "workflow-details" });
 
   renderer.keepScreenDetails = true;
   renderer.render();
-  assert.deepEqual(panel.children, [{ className: "screen-details" }]);
+  assert.deepEqual(panel.children, [{ className: "workflow-details" }]);
 
   renderer.keepScreenDetails = false;
   renderer.render();
-  assert.deepEqual(panel.children, [{ className: "workflow-preview-details" }]);
+  assert.deepEqual(panel.children, [{ className: "workflow-details" }]);
+});
+
+test("renders and updates the workflow header description in general Details", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = {
+    children: [],
+    append(...children) { this.children.push(...children); }
+  };
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const fields = new Map();
+  const updates = [];
+  const renderer = new InspectorRenderer({
+    state: {
+      activeWorkflowPath: workflowPath,
+      workflowSources: new Map([[workflowPath, [
+        "---",
+        "Current workflow description",
+        "Keep this guidance line.",
+        "---",
+        "flowchart LR"
+      ].join("\n")]])
+    },
+    services: {
+      element: createInspectorElement,
+      appendEditableField: (parent, label, value, onChange, options) => {
+        fields.set(label, { value, onChange, options });
+      },
+      canEditWorkflowDescription: () => true,
+      updateWorkflowDescription: (value) => updates.push(value)
+    }
+  });
+
+  renderer.renderWorkflowDetails(panel);
+
+  assert.equal(
+    fields.get("Description").value,
+    "Current workflow description\nKeep this guidance line."
+  );
+  assert.equal(fields.get("Description").options.id, "workflow-description");
+  assert.equal(fields.get("Description").options.multiline, true);
+  assert.equal(fields.get("Description").options.disabled, false);
+  assert.ok(panel.children.some((child) =>
+    child.className === "detail-value" && child.textContent === workflowPath
+  ));
+  fields.get("Description").onChange("Revised workflow description");
+  assert.deepEqual(updates, ["Revised workflow description"]);
+});
+
+test("shows the selected workflow node identity and linked target in Details", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = {
+    children: [],
+    append(...children) { this.children.push(...children); }
+  };
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const source = [
+    "flowchart LR",
+    '  addItem["Add item"]',
+    '  click addItem href "specux://screen/home/screen.yml?placement=activity-card&state=add-item-open"'
+  ].join("\n");
+  const renderer = new InspectorRenderer({
+    state: {
+      activeWorkflowPath: workflowPath,
+      selectedWorkflowNodeId: "addItem",
+      workflowSources: new Map([[workflowPath, source]]),
+      screens: [{ id: "home", data: { name: "Home" } }],
+      activeScreenIndex: 0,
+      activeInstancePath: []
+    },
+    services: { element: createInspectorElement }
+  });
+
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+
+  const details = [];
+  for (let index = 0; index < panel.children.length - 1; index += 1) {
+    const label = panel.children[index];
+    if (label.className !== "detail-label") continue;
+    details.push([label.textContent, panel.children[index + 1].textContent]);
+  }
+  assert.deepEqual(details.slice(0, 4), [
+    ["Label", "Add item"],
+    ["Node ID", "addItem"],
+    ["Screen", "Home (home)"],
+    ["Screen State", "add-item-open"]
+  ]);
+  const placementDetails = panel.children.find((child) =>
+    child.className === "detail-value workflow-placement-value"
+  );
+  assert.equal(placementDetails.children[0].children[0].textContent, "Placements");
+  assert.equal(
+    placementDetails.children[1].children[0].children[0].textContent,
+    "activity-card"
+  );
+  assert.equal(placementDetails.children[1].children[0].children[1].disabled, true);
+});
+
+test("renders removable placement badges and toggles linked-preview picking", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = createInspectorElement("div", "inspector-content");
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const source = [
+    "flowchart LR",
+    '  addItem["Add item"]',
+    '  click addItem href "specux://screen/home/screen.yml?placement=card&placement=actions.save"'
+  ].join("\n");
+  const removed = [];
+  let picking = false;
+  let toggles = 0;
+  const renderer = new InspectorRenderer({
+    state: {
+      activeWorkflowPath: workflowPath,
+      selectedWorkflowNodeId: "addItem",
+      workflowSources: new Map([[workflowPath, source]]),
+      screens: [{ id: "home", data: { name: "Home" } }],
+      activeScreenIndex: 0,
+      activeInstancePath: []
+    },
+    services: {
+      element: createInspectorElement,
+      appendEditableField() {},
+      canRenderWorkflowNodeProperties: () => true,
+      isWorkflowGraphEditingEnabled: () => true,
+      isWorkflowStartNode: () => false,
+      getScreenPreviewStates: () => [{ id: "default", name: "Default" }],
+      isWorkflowPlacementPicking: () => picking,
+      toggleWorkflowPlacementPicking: () => {
+        picking = !picking;
+        toggles += 1;
+      },
+      removeWorkflowPlacementTarget: (placementId) => removed.push(placementId)
+    }
+  });
+
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+  let placementDetails = panel.children.find((child) =>
+    child.className === "detail-value workflow-placement-value"
+  );
+  const badges = placementDetails.children[1].children;
+  assert.deepEqual(badges.map((badge) => badge.children[0].textContent), [
+    "card",
+    "actions.save"
+  ]);
+  badges[0].children[1].listeners.get("click")();
+  assert.deepEqual(removed, ["card"]);
+
+  placementDetails.children[0].children[1].listeners.get("click")();
+  assert.equal(toggles, 1);
+  assert.equal(picking, true);
+
+  panel.children = [];
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+  placementDetails = panel.children.find((child) =>
+    child.className === "detail-value workflow-placement-value"
+  );
+  assert.equal(placementDetails.children[0].children[1].textContent, "Done");
+  assert.equal(placementDetails.children[0].children[1].attributes.get("aria-pressed"), "true");
+  assert.ok(placementDetails.children.some((child) =>
+    child.className === "workflow-placement-picker-hint"
+  ));
+});
+
+test("renders editable workflow node label, Screen, and Screen State properties", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = {
+    children: [],
+    append(...children) { this.children.push(...children); }
+  };
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const source = [
+    "flowchart LR",
+    '  addItem["Add item"]',
+    '  click addItem href "specux://screen/home/screen.yml?placement=activity-card&state=editing"'
+  ].join("\n");
+  const fields = new Map();
+  const updates = [];
+  let graphEditingEnabled = true;
+  let isStartNode = false;
+  const renderer = new InspectorRenderer({
+    state: {
+      activeWorkflowPath: workflowPath,
+      selectedWorkflowNodeId: "addItem",
+      workflowSources: new Map([[workflowPath, source]]),
+      screens: [
+        { id: "home", data: { id: "home", name: "Home" } },
+        { id: "settings", data: { id: "settings", name: "Settings" } }
+      ],
+      activeScreenIndex: 0,
+      activeInstancePath: []
+    },
+    services: {
+      element: createInspectorElement,
+      appendEditableField: (parent, label, value, onChange, options) => {
+        fields.set(label, { value, onChange, options });
+      },
+      getScreenPreviewStates: () => [
+        { id: "default", name: "Default" },
+        { id: "editing", name: "Editing" }
+      ],
+      canRenderWorkflowNodeProperties: () => true,
+      isWorkflowGraphEditingEnabled: () => graphEditingEnabled,
+      isWorkflowStartNode: () => isStartNode,
+      updateWorkflowNodeLabel: (value) => updates.push(["label", value]),
+      updateWorkflowNodeScreen: (value) => updates.push(["screen", value]),
+      updateWorkflowNodeState: (value) => updates.push(["state", value])
+    }
+  });
+
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+
+  assert.equal(fields.get("Label").value, "Add item");
+  assert.equal(fields.get("Screen").value, "home");
+  assert.deepEqual(fields.get("Screen").options.selectOptions, [
+    { value: "home", label: "Home (home)" },
+    { value: "settings", label: "Settings (settings)" }
+  ]);
+  assert.equal(fields.get("Screen State").value, "editing");
+  assert.deepEqual(fields.get("Screen State").options.selectOptions, [
+    { value: "default", label: "Default" },
+    { value: "editing", label: "Editing (editing)" }
+  ]);
+  fields.get("Label").onChange("Updated label");
+  fields.get("Screen").onChange("settings");
+  fields.get("Screen State").onChange("default");
+  assert.deepEqual(updates, [
+    ["label", "Updated label"],
+    ["screen", "settings"],
+    ["state", "default"]
+  ]);
+  const detailPairs = [];
+  for (let index = 0; index < panel.children.length - 1; index += 1) {
+    if (panel.children[index].className === "detail-label") {
+      detailPairs.push([
+        panel.children[index].textContent,
+        panel.children[index + 1].textContent
+      ]);
+    }
+  }
+  assert.ok(detailPairs.some(([label, value]) =>
+    label === "Node ID" && value === "addItem"
+  ));
+  assert.equal(detailPairs.some(([label]) => label === "Screen name"), false);
+  assert.equal(detailPairs.some(([label]) => label === "State description"), false);
+
+  graphEditingEnabled = false;
+  panel.children = [];
+  fields.clear();
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+  assert.ok(fields.has("Label"));
+  assert.ok(fields.has("Screen"));
+  assert.ok(fields.has("Screen State"));
+  assert.equal(fields.get("Label").options.disabled, true);
+  assert.equal(fields.get("Screen").options.disabled, true);
+  assert.equal(fields.get("Screen State").options.disabled, true);
+
+  isStartNode = true;
+  graphEditingEnabled = true;
+  panel.children = [];
+  fields.clear();
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+  assert.equal(fields.has("Screen"), false);
+  assert.equal(fields.has("Screen State"), true);
+  assert.ok(panel.children.some((child) =>
+    child.className === "readonly-label" &&
+    child.textContent.includes("owning Screen")
+  ));
+});
+
+test("shows selected workflow edge details and edits its label", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = {
+    children: [],
+    parentElement: { scrollTop: 0, classList: { toggle() {} } },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    querySelector() { return null; }
+  };
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const source = [
+    "flowchart LR",
+    '  first["First step"]',
+    '  second["Second step"]',
+    "  first -->|Continue| second"
+  ].join("\n");
+  const fields = new Map();
+  const updates = [];
+  const renderer = new InspectorRenderer({
+    state: {
+      activeWorkflowPath: workflowPath,
+      selectedWorkflowNodeId: "first",
+      selectedWorkflowEdgeId: "edge-1",
+      workflowSources: new Map([[workflowPath, source]]),
+      viewingWorkflow: true
+    },
+    services: {
+      byId: () => panel,
+      element: (tagName, className, textContent) => ({
+        tagName,
+        className,
+        textContent
+      }),
+      appendEditableField: (parent, label, value, onChange, options) => {
+        fields.set(label, { value, onChange, options });
+      },
+      isWorkflowGraphEditingEnabled: () => true,
+      updateWorkflowEdgeLabel: (edgeId, label) => updates.push([edgeId, label])
+    }
+  });
+
+  renderer.render();
+
+  assert.equal(fields.get("Label").value, "Continue");
+  assert.equal(fields.get("Label").options.id, "workflow-edge-label");
+  fields.get("Label").onChange("Complete");
+  assert.deepEqual(updates, [["edge-1", "Complete"]]);
+  const detailPairs = [];
+  for (let index = 0; index < panel.children.length - 1; index += 1) {
+    if (panel.children[index].className === "detail-label") {
+      detailPairs.push([
+        panel.children[index].textContent,
+        panel.children[index + 1].textContent
+      ]);
+    }
+  }
+  assert.deepEqual(detailPairs, [["From", "First step"], ["To", "Second step"]]);
+  assert.equal(panel.children[0].textContent, "Selected workflow edge");
+});
+
+test("lists connected edges without expanding attached Screen and placement properties", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = {
+    children: [],
+    parentElement: { scrollTop: 0, classList: { toggle() {} } },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    querySelector() { return null; }
+  };
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const screen = {
+    id: "home",
+    name: "Home",
+    description: "Account overview",
+    "preview-states": [{ id: "default", name: "Default" }, {
+      id: "add-item-open",
+      name: "Add item dialog open",
+      description: "The add-item dialog is visible."
+    }]
+  };
+  const source = [
+    "flowchart LR",
+    '  home["Home"]',
+    '  addItem["Add item"]',
+    '  activity["Recent activity"]',
+    '  done["Done"]',
+    "  home -->|Open add item| addItem",
+    "  addItem -->|Show activity| activity",
+    "  addItem --> done",
+    '  click addItem href "specux://screen/home/screen.yml?placement=activity-card&state=add-item-open"'
+  ].join("\n");
+  const placement = {
+    id: "activity-card",
+    src: "materials/activity-card.stml",
+    position: { x: 24, y: 48 },
+    size: { width: 300, height: 120 },
+    rotation: 2,
+    attributes: { status: "recent" }
+  };
+  screen.materials = [placement];
+  const renderer = new InspectorRenderer({
+    state: {
+      viewingWorkflow: true,
+      viewingProject: false,
+      viewingTheme: false,
+      viewingSpec: false,
+      viewingMaterialFile: false,
+      activeWorkflowPath: workflowPath,
+      selectedWorkflowNodeId: "addItem",
+      workflowSources: new Map([[workflowPath, source]]),
+      screens: [{ id: "home", file: "screens/home/screen.yml", data: screen }],
+      activeScreenIndex: 0,
+      activeInstancePath: [],
+      materialFiles: new Map([["materials/activity-card.stml", {
+        data: { name: "Activity card", type: "html" },
+        file: "materials/activity-card.stml"
+      }]])
+    },
+    services: {
+      byId: () => panel,
+      element: (tagName, className, textContent) => ({
+        tagName,
+        className,
+        textContent,
+        children: [],
+        attributes: {},
+        append(...children) { this.children.push(...children); },
+        setAttribute(name, value) { this.attributes[name] = value; },
+        addEventListener() {}
+      }),
+      getScreenPreviewStates: (value) => value["preview-states"],
+      resolvePlacementForState: (value) => value,
+      getElementLabel: () => "Activity card"
+    }
+  });
+  renderer.keepScreenDetails = true;
+
+  renderer.render();
+
+  const details = [];
+  for (let index = 0; index < panel.children.length - 1; index += 1) {
+    if (panel.children[index].className === "detail-label") {
+      details.push([
+        panel.children[index].textContent,
+        panel.children[index + 1].textContent
+      ]);
+    }
+  }
+  assert.ok(details.some(([label, value]) =>
+    label === "Node ID" && value === "addItem"
+  ));
+  assert.equal(details.some(([label]) => label === "Screen name"), false);
+  assert.equal(details.some(([label]) => label === "Screen ID"), false);
+  assert.equal(details.some(([label]) => label === "Description"), false);
+  assert.equal(details.some(([label]) => label === "State description"), false);
+  assert.equal(details.some(([label]) => label === "Material"), false);
+  assert.equal(details.some(([label]) => label === "Position"), false);
+  assert.equal(details.some(([label]) => label === "Size"), false);
+  assert.equal(details.some(([label]) => label === "status"), false);
+  assert.ok(panel.children.some((child) =>
+    child.textContent === "Selected workflow node"
+  ));
+  const outgoingIndex = panel.children.findIndex((child) =>
+    child.className === "screen-property-box workflow-edge-box" &&
+    child.children[0].children[0].textContent === "Outgoing edges"
+  );
+  const incomingIndex = panel.children.findIndex((child) =>
+    child.className === "screen-property-box workflow-edge-box" &&
+    child.children[0].children[0].textContent === "Incoming edges"
+  );
+  assert.ok(outgoingIndex >= 0);
+  assert.ok(incomingIndex > outgoingIndex);
+  const outgoingList = panel.children[outgoingIndex].children[1];
+  const incomingList = panel.children[incomingIndex].children[1];
+  assert.equal(outgoingList.getAttribute?.("role") || outgoingList.attributes.role, "list");
+  assert.equal(incomingList.getAttribute?.("role") || incomingList.attributes.role, "list");
+  assert.deepEqual(outgoingList.children.map((row) => row.children.map((cell) =>
+    cell.textContent
+  )), [
+    ["Show activity", "Recent activity"],
+    ["Unlabeled edge", "Done"]
+  ]);
+  assert.deepEqual(incomingList.children.map((row) => row.children.map((cell) =>
+    cell.textContent
+  )), [
+    ["Home", "Open add item"]
+  ]);
+  assert.ok(outgoingList.children.every((row) =>
+    row.tagName === "div" && row.attributes.role === "listitem"
+  ));
+  assert.ok(incomingList.children.every((row) =>
+    row.tagName === "div" && row.attributes.role === "listitem"
+  ));
+});
+
+test("shows an unlinked selected workflow node and its missing target", async () => {
+  const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
+  const panel = {
+    children: [],
+    append(...children) { this.children.push(...children); }
+  };
+  const workflowPath = "screens/home/workflows/main.mmd";
+  const renderer = new InspectorRenderer({
+    state: {
+      activeWorkflowPath: workflowPath,
+      selectedWorkflowNodeId: "draft",
+      workflowSources: new Map([[workflowPath, 'flowchart TD\n  draft["Draft step"]']]),
+      screens: [{ id: "home", data: { name: "Home" } }],
+      activeScreenIndex: 0,
+      activeInstancePath: []
+    },
+    services: { element: createInspectorElement }
+  });
+
+  renderer.renderSelectedWorkflowNodeDetails(panel);
+
+  const details = [];
+  for (let index = 0; index < panel.children.length - 1; index += 1) {
+    const label = panel.children[index];
+    if (label.className !== "detail-label") continue;
+    details.push([label.textContent, panel.children[index + 1].textContent]);
+  }
+  assert.deepEqual(details.slice(0, 3), [
+    ["Label", "Draft step"],
+    ["Node ID", "draft"],
+    ["Target", "No Screen target"]
+  ]);
 });
