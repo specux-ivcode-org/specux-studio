@@ -42,19 +42,62 @@ function createThemeEditor(ThemeEditor, activeInstancePath = []) {
       html: "<span></span>"
     }]
   ]);
-  return new ThemeEditor({
+  const services = {
+    getInstanceAtPath(owner, path) {
+      return owner.data.materials[path[0]];
+    }
+  };
+  const editor = new ThemeEditor({
     state: {
       screens: [screen],
       materialFiles,
       activeScreenIndex: 0,
       activeInstancePath
     },
-    services: {
-      getInstanceAtPath(owner, path) {
-        return owner.data.materials[path[0]];
-      }
-    }
+    services
   });
+  const canvasRenderer = {
+    getDomContext() {
+      const hostElement = services.byId?.("screen-preview") || null;
+      return {
+        hostElement,
+        contentElement: hostElement?.firstElementChild || null
+      };
+    },
+    bindHostPointerEvents(handlers) {
+      const { hostElement } = this.getDomContext();
+      const listeners = [
+        ["pointerdown", handlers.pointerdown, true],
+        ["pointermove", handlers.pointermove, false],
+        ["pointerleave", handlers.pointerleave, false]
+      ];
+      for (const [type, handler, capture] of listeners) {
+        hostElement.addEventListener(type, handler, capture);
+      }
+      return () => {
+        for (const [type, handler, capture] of listeners) {
+          hostElement.removeEventListener(type, handler, capture);
+        }
+      };
+    },
+    getHitTestContextAtPoint(clientX, clientY) {
+      const { hostElement, contentElement } = this.getDomContext();
+      const document = services.document;
+      const targets = document.elementsFromPoint
+        ? document.elementsFromPoint(clientX, clientY)
+        : [document.elementFromPoint(clientX, clientY)].filter(Boolean);
+      return {
+        hostElement,
+        contentElement,
+        bounds: hostElement.getBoundingClientRect(),
+        targets: targets.filter((target) =>
+          typeof hostElement.contains !== "function" || hostElement.contains(target)
+        )
+      };
+    }
+  };
+  services.getScreenCanvasRenderer = () => canvasRenderer;
+  return editor;
 }
 
 /** Screen token lookup includes matching attribute and style references across the Screen. */

@@ -32,9 +32,6 @@ export class MaterialCanvasViewportController {
     this.preview.addEventListener("wheel", (event) => this.handleWheel(event), {
       passive: false
     });
-    this.document.addEventListener?.("keydown", (event) => this.handleKeyDown(event));
-    this.document.addEventListener?.("keyup", (event) => this.handleKeyUp(event));
-    this.document.defaultView?.addEventListener("blur", () => this.clearPanModifier());
     this.bindZoomControls();
     this.bindGridToggle();
     this.applyCamera();
@@ -138,32 +135,23 @@ export class MaterialCanvasViewportController {
     }
   }
 
-  /** Enables Space+drag panning without stealing Space from interactive controls. */
-  handleKeyDown(event) {
-    if (event.code !== "Space" || this.isInteractiveTarget(event.target)) return;
-    event.preventDefault();
+  /** Lets the Studio host activate or release Space-pan without binding keys here. */
+  setPanModifierActive(isActive) {
+    if (!isActive) {
+      this.clearPanModifier();
+      return false;
+    }
+    if (!this.main?.classList.contains("material-editing") ||
+        this.preview?.classList.contains("annotation-mode")) return false;
     this.spacePressed = true;
     this.preview.classList.add("pan-ready");
-  }
-
-  /** Releases the Space pan modifier after the key is released. */
-  handleKeyUp(event) {
-    if (event.code !== "Space") return;
-    if (this.spacePressed) event.preventDefault();
-    this.clearPanModifier();
+    return true;
   }
 
   /** Clears a stuck Space pan modifier after focus leaves the browser window. */
   clearPanModifier() {
     this.spacePressed = false;
     this.preview?.classList.remove("pan-ready");
-  }
-
-  /** Reports whether a focused control owns the Space key for editing or activation. */
-  isInteractiveTarget(target) {
-    return target?.isContentEditable ||
-      ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(target?.tagName) ||
-      target?.getAttribute?.("role") === "button";
   }
 
   /** Changes zoom without moving the Material's top-left origin. */

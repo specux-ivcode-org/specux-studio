@@ -39,6 +39,8 @@ const PACKAGE_ROOTS = [
 ];
 const EDITOR_ASSETS = new Set([
   "/index.html",
+  "/screen-canvas-workbench.html",
+  "/workflow-canvas-workbench.html",
   "/app.mjs",
   "/icons/spec-icon.svg",
   "/browser/EditorEventController.mjs",
@@ -61,6 +63,13 @@ const EDITOR_ASSETS = new Set([
   "/browser/ScreenSelectionController.mjs",
   "/browser/ScreenRulerController.mjs",
   "/browser/ScreenCanvasViewportController.mjs",
+  "/browser/ScreenCanvasSelection.mjs",
+  "/browser/ScreenCanvasFocus.mjs",
+  "/browser/ScreenCanvasPlacementDropController.mjs",
+  "/browser/ScreenCanvasModel.mjs",
+  "/browser/ScreenCanvasRenderer.mjs",
+  "/browser/ScreenCanvasViewModes.mjs",
+  "/browser/ScreenCanvasWorkbench.mjs",
   "/browser/ScreenYamlEditor.mjs",
   "/browser/MaterialCanvas.mjs",
   "/browser/ScreenMaterialController.mjs",
@@ -73,8 +82,12 @@ const EDITOR_ASSETS = new Set([
   "/browser/TemplateMarkupRenderer.mjs",
   "/browser/WorkspaceViewRenderer.mjs",
   "/browser/WorkflowEditor.mjs",
+  "/browser/WorkflowCanvasModel.mjs",
+  "/browser/WorkflowCanvasWorkbench.mjs",
   "/browser/WorkflowEdgeRouter.mjs",
-  "/browser/WorkflowGraphModel.mjs"
+  "/browser/WorkflowGraphModel.mjs",
+  "/examples/canvas-workbench-fixtures.mjs",
+  "/workbench.css"
 ]);
 const SHARED_ASSETS = new Set([
   "/shared/yaml.mjs",

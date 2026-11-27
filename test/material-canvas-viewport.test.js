@@ -203,8 +203,8 @@ test("pans the Material canvas and preserves its origin while zooming", async ()
   assert.equal(harness.preview.capturedPointer, null);
 });
 
-/** Space+left-drag pans across the Material sample without triggering its resize selection. */
-test("uses Space to pan over the Material sample", async () => {
+/** Studio can request Space+drag panning without the Material canvas binding keys. */
+test("exposes Space-pan controls without binding keyboard shortcuts", async () => {
   const { MaterialCanvasViewportController } = await import(
     "../frontend/browser/MaterialCanvasViewportController.mjs"
   );
@@ -216,13 +216,10 @@ test("uses Space to pan over the Material sample", async () => {
   controller.bind();
   harness.main.classList.add("material-editing");
 
-  const spaceDown = {
-    code: "Space",
-    target: { tagName: "BODY" },
-    preventDefault() { this.defaultPrevented = true; }
-  };
-  harness.documentObject.dispatch("keydown", spaceDown);
-  assert.equal(spaceDown.defaultPrevented, true);
+  assert.equal(harness.documentObject.listeners.has("keydown"), false);
+  assert.equal(harness.documentObject.listeners.has("keyup"), false);
+  assert.equal(controller.setPanModifierActive(true), true);
+  assert.equal(harness.preview.classList.contains("pan-ready"), true);
 
   const pointerDown = harness.preview.dispatch("pointerdown", {
     button: 0,
@@ -234,6 +231,8 @@ test("uses Space to pan over the Material sample", async () => {
   });
   assert.equal(pointerDown.defaultPrevented, true);
   assert.equal(harness.preview.classList.contains("is-panning"), true);
+  controller.setPanModifierActive(false);
+  assert.equal(harness.preview.classList.contains("pan-ready"), false);
 });
 
 /** The Material grid toggle only changes its own canvas presentation. */

@@ -9,7 +9,11 @@ import {
   getWorkflowHeaderDescription,
   parseWorkflowClickDirectives
 } from "./WorkflowEditor.mjs";
-import { parseWorkflowGraph } from "./WorkflowGraphModel.mjs";
+import {
+  WORKFLOW_EDGE_TYPES,
+  parseWorkflowGraph,
+  WORKFLOW_NODE_SHAPES
+} from "./WorkflowGraphModel.mjs";
 
 const LAYER_DRAG_TYPE = "application/x-specux-layer";
 const MATERIAL_DRAG_TYPE = "application/x-specux-material";
@@ -122,22 +126,51 @@ export class InspectorRenderer {
     if (!graph.editable) return null;
     const node = graph.nodes.find((candidate) => candidate.id === nodeId);
     if (!node) return null;
+    const clickLink = parseWorkflowClickDirectives(source).clickLinks.get(nodeId) || "";
 
     this.appendSection(panel, "Selected workflow node");
     if (this.canEditWorkflowNodeProperties()) {
       services.appendEditableField(
         panel,
-        "Label",
+        "Name",
         node.label,
         (value) => services.updateWorkflowNodeLabel(value),
         {
-          id: "workflow-node-label",
+          id: "workflow-node-name",
           required: true,
           disabled: !this.isWorkflowNodeEditable()
         }
       );
+      services.appendEditableField(
+        panel,
+        "Shape",
+        node.shape,
+        (value) => services.updateWorkflowNodeShape(value),
+        {
+          id: "workflow-node-shape",
+          selectOptions: WORKFLOW_NODE_SHAPES,
+          disabled: !this.isWorkflowNodeEditable()
+        }
+      );
+      services.appendEditableField(
+        panel,
+        "Click Link",
+        clickLink,
+        (value) => services.updateWorkflowNodeClickLink(value),
+        {
+          id: "workflow-node-click-link",
+          disabled: !this.isWorkflowNodeEditable()
+        }
+      );
     } else {
-      this.appendDetail(panel, "Label", node.label);
+      this.appendDetail(panel, "Name", node.label);
+      this.appendDetail(
+        panel,
+        "Shape",
+        WORKFLOW_NODE_SHAPES.find(({ value }) => value === node.shape)?.label ||
+          node.shape
+      );
+      this.appendDetail(panel, "Click Link", clickLink || "No Click Link");
     }
     this.appendDetail(panel, "Node ID", node.id);
     const target = this.renderWorkflowNodeTargetDetails(panel, node.id, source);
@@ -162,6 +195,17 @@ export class InspectorRenderer {
     if (services.appendEditableField) {
       services.appendEditableField(
         panel,
+        "Type",
+        edge.type,
+        (value) => services.updateWorkflowEdgeType(edge.id, value),
+        {
+          id: "workflow-edge-type",
+          selectOptions: WORKFLOW_EDGE_TYPES,
+          disabled: services.isWorkflowGraphEditingEnabled?.() === false
+        }
+      );
+      services.appendEditableField(
+        panel,
         "Label",
         edge.label,
         (value) => services.updateWorkflowEdgeLabel(edge.id, value),
@@ -171,6 +215,12 @@ export class InspectorRenderer {
         }
       );
     } else {
+      this.appendDetail(
+        panel,
+        "Type",
+        WORKFLOW_EDGE_TYPES.find(({ value }) => value === edge.type)?.label ||
+          edge.type
+      );
       this.appendDetail(panel, "Label", edge.label || "Unlabeled edge");
     }
     this.appendDetail(panel, "From", nodeLabels.get(edge.source) || edge.source);
@@ -1240,9 +1290,10 @@ export class InspectorRenderer {
     button.addEventListener("click", (event) =>
       services.selectInstance(path, material.src || null, { toggle: event.ctrlKey })
     );
-    row.addEventListener("contextmenu", (event) =>
-      services.openScreenPlacementContextMenu?.(event, path)
-    );
+    row.addEventListener("contextmenu", (event) => {
+      const context = services.getContextMenuContext?.(event, path, row);
+      if (context) services.openScreenPlacementContextMenu?.(context);
+    });
     return button;
   }
 
@@ -2179,10 +2230,10 @@ export class InspectorRenderer {
       value: scale[axis],
       onChange: (value) => {
         if (value === undefined) return;
-        if (value <= 0) {
+        if (value === 0) {
           services.showEditorMessage(
             "Invalid scale",
-            "Transform scale factors must be greater than zero."
+            "Transform scale factors must be non-zero."
           );
           return;
         }

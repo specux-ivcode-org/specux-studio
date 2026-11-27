@@ -444,10 +444,8 @@ export class ThemeEditor {
 
   /** Returns the nearby color bindings. */
   getNearbyColorBindings(event) {
-    const preview = this.services.byId("screen-preview");
     const context = {
       event,
-      bounds: preview.getBoundingClientRect(),
       candidateByToken: new Map(),
       bindingCaches: new Map()
     };
@@ -472,25 +470,22 @@ export class ThemeEditor {
 
   /** Updates the color point for the current editor state. */
   sampleColorPoint(clientX, clientY, context) {
-    const { bounds } = context;
+    const { bounds, targets } = this.getCanvasHitTestContext(clientX, clientY);
     if (clientX < bounds.left || clientX > bounds.right ||
         clientY < bounds.top || clientY > bounds.bottom) return;
     const distance = Math.hypot(
       clientX - context.event.clientX,
       clientY - context.event.clientY
     );
-    const targets = this.getColorSampleTargets(clientX, clientY);
     for (const target of targets) {
       if (this.inspectColorSampleTarget(target, clientX, clientY, distance, context)) break;
     }
   }
 
-  /** Returns the color sample targets. */
-  getColorSampleTargets(clientX, clientY) {
-    const document = this.services.document;
-    return document.elementsFromPoint
-      ? document.elementsFromPoint(clientX, clientY)
-      : [document.elementFromPoint(clientX, clientY)].filter(Boolean);
+  /** Returns the Screen canvas DOM and point-hit context for Theme inspection. */
+  getCanvasHitTestContext(clientX, clientY) {
+    return this.services.getScreenCanvasRenderer()
+      .getHitTestContextAtPoint(clientX, clientY);
   }
 
   /** Identifies the Theme color binding beneath the sampled preview point. */
@@ -527,10 +522,12 @@ export class ThemeEditor {
   /** Registers event listeners for preview pointer picking interactions. */
   bindPreviewPointerPicking() {
     if (this.previewPointerBound) return;
-    const preview = this.services.byId("screen-preview");
-    preview.addEventListener("pointerdown", this.previewPointerHandler, true);
-    preview.addEventListener("pointermove", this.previewPointerMoveHandler);
-    preview.addEventListener("pointerleave", this.previewPointerLeaveHandler);
+    this.previewPointerUnsubscribe =
+      this.services.getScreenCanvasRenderer().bindHostPointerEvents({
+        pointerdown: this.previewPointerHandler,
+        pointermove: this.previewPointerMoveHandler,
+        pointerleave: this.previewPointerLeaveHandler
+      });
     this.services.document
       .addEventListener("pointerdown", this.outsidePointerHandler, true);
     this.services.document.addEventListener("keydown", this.escapeHandler);
@@ -550,7 +547,7 @@ export class ThemeEditor {
 
   /** Updates the radius cursor to reflect the latest editor state. */
   updateRadiusCursor(event) {
-    const preview = this.services.byId("screen-preview");
+    const { hostElement: preview } = this.services.getScreenCanvasRenderer().getDomContext();
     if (!this.state.viewingTheme || !preview.contains(event.target)) {
       this.hideRadiusCursor();
       return;
@@ -577,7 +574,7 @@ export class ThemeEditor {
 
   /** Closes the color popup outside preview and restores the related editor state. */
   closeColorPopupOutsidePreview(event) {
-    const preview = this.services.byId("screen-preview");
+    const { hostElement: preview } = this.services.getScreenCanvasRenderer().getDomContext();
     if (!preview.contains(event.target)) this.hideRadiusCursor();
     if (this.colorPopup?.contains(event.target) || preview.contains(event.target)) return;
     this.closeColorPopup();
@@ -1006,7 +1003,8 @@ export class ThemeEditor {
     services.byId("material-document-editor-panel").hidden = true;
     services.byId("material-document-source").oninput = null;
     services.byId("spec-editor-panel").hidden = true;
-    services.byId("spec-source").oninput = null;
+    const sourceEditor = services.byId("spec-source");
+    if (sourceEditor) sourceEditor.oninput = null;
     state.viewingMaterialFile = false;
     state.viewingProject = false;
     state.viewingSpec = false;

@@ -1,7 +1,8 @@
 const ROUTE_CLEARANCE = 14;
-const ROUTE_STUB_LENGTH = 12;
+const ROUTE_STUB_LENGTH = 4;
 const ROUTE_CORNER_RADIUS = 7;
 const ROUTE_TURN_COST = 18;
+const ROUTE_PORT_CHANGE_COST = 80;
 const ROUTE_CROSSING_COST = 240;
 const ROUTE_OVERLAP_COST = 900;
 const ROUTE_LANE_SPACING = 28;
@@ -14,20 +15,44 @@ const ROUTE_SIDES = [
   { name: "left", x: -1, y: 0 }
 ];
 
-/** Recalculates every workflow edge route from the current node bounds. */
-export function routeWorkflowEdges(edges, boundsById) {
+/** Recalculates workflow routes while preferring the previous connection ports. */
+export function routeWorkflowEdges(edges, boundsById, previousRoutes = []) {
   const nodeBounds = [...boundsById.entries()]
     .map(([id, bounds]) => [id, normalizeBounds(bounds)])
     .filter((entry) => entry[1]);
-  const obstacles = nodeBounds.map(([, bounds]) => inflateBounds(bounds, ROUTE_CLEARANCE));
+  const obstacles = nodeBounds.map(([id, bounds]) => ({
+    id,
+    ...inflateBounds(bounds, ROUTE_CLEARANCE)
+  }));
   const visibilityPoints = getVisibilityPoints(obstacles, edges.length);
   const routed = [];
 
-  return edges.map((edge) => {
+  return edges.map((edge, index) => {
+    const previousRoute = previousRoutes[index];
     const sourceBounds = boundsById.get(edge.source);
     const targetBounds = boundsById.get(edge.target);
-    if (!normalizeBounds(sourceBounds) || !normalizeBounds(targetBounds)) {
+    const normalizedSourceBounds = normalizeBounds(sourceBounds);
+    const normalizedTargetBounds = normalizeBounds(targetBounds);
+    if (!normalizedSourceBounds || !normalizedTargetBounds) {
       throw new Error(`Cannot route workflow edge ${edge.source} -> ${edge.target}: node bounds are missing.`);
+    }
+
+    if (canReusePreviousRoute(
+      previousRoute,
+      edge,
+      normalizedSourceBounds,
+      normalizedTargetBounds,
+      obstacles,
+      routed
+    )) {
+      const reusedRoute = {
+        ...previousRoute,
+        edge,
+        sourceBounds: normalizedSourceBounds,
+        targetBounds: normalizedTargetBounds
+      };
+      routed.push(reusedRoute);
+      return reusedRoute;
     }
 
     const sourcePorts = getNodePorts(edge.source, edge, edges, sourceBounds);
@@ -59,9 +84,17 @@ export function routeWorkflowEdges(edges, boundsById) {
           targetPort.point
         ]);
         const score = path.cost + getDirectionPenalty(sourcePort, targetPort.point) +
-          getDirectionPenalty(targetPort, sourcePort.point);
+          getDirectionPenalty(targetPort, sourcePort.point) +
+          getPortChangeCost(sourcePort, previousRoute, "sourceSide") +
+          getPortChangeCost(targetPort, previousRoute, "targetSide");
         if (!bestRoute || score < bestRoute.score) {
-          bestRoute = { edge, points, score };
+          bestRoute = {
+            edge,
+            points,
+            score,
+            sourceSide: sourcePort.normal.name,
+            targetSide: targetPort.normal.name
+          };
         }
       }
     }
@@ -73,9 +106,61 @@ export function routeWorkflowEdges(edges, boundsById) {
     routed.push(bestRoute);
     return {
       points: bestRoute.points,
-      pathData: createRoundedPathData(bestRoute.points)
+      pathData: createRoundedPathData(bestRoute.points),
+      sourceSide: bestRoute.sourceSide,
+      targetSide: bestRoute.targetSide,
+      edge,
+      sourceBounds: normalizedSourceBounds,
+      targetBounds: normalizedTargetBounds
     };
   });
+}
+
+/** Keeps unchanged endpoints on their current route unless it becomes invalid. */
+function canReusePreviousRoute(
+  previousRoute,
+  edge,
+  sourceBounds,
+  targetBounds,
+  obstacles,
+  routed
+) {
+  if (!previousRoute?.points || !previousRoute.edge ||
+      previousRoute.edge.source !== edge.source ||
+      previousRoute.edge.target !== edge.target ||
+      !sameBounds(previousRoute.sourceBounds, sourceBounds) ||
+      !sameBounds(previousRoute.targetBounds, targetBounds)) {
+    return false;
+  }
+
+  const routeObstacles = obstacles.filter(({ id }) =>
+    id !== edge.source && id !== edge.target
+  );
+  const segments = getSegments(previousRoute.points);
+  if (!segments.length || segments.some(({ start, end }) =>
+    segmentBlocked(start, end, routeObstacles)
+  )) {
+    return false;
+  }
+  return segments.every(({ start, end }) =>
+    getRouteCollisionCost(start, end, routed, edge) === 0
+  );
+}
+
+/** Compares node rectangles without considering derived center objects. */
+function sameBounds(first, second) {
+  return first && second &&
+    first.left === second.left &&
+    first.right === second.right &&
+    first.top === second.top &&
+    first.bottom === second.bottom;
+}
+
+/** Applies hysteresis so small node movements do not flip an edge's ports. */
+function getPortChangeCost(port, previousRoute, sideKey) {
+  return previousRoute?.[sideKey] && previousRoute[sideKey] !== port.normal.name
+    ? ROUTE_PORT_CHANGE_COST
+    : 0;
 }
 
 /** Normalizes an SVG node rectangle and its center. */

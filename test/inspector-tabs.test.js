@@ -475,8 +475,10 @@ test("shows the selected workflow node identity and linked target in Details", a
     if (label.className !== "detail-label") continue;
     details.push([label.textContent, panel.children[index + 1].textContent]);
   }
-  assert.deepEqual(details.slice(0, 4), [
-    ["Label", "Add item"],
+  assert.deepEqual(details.slice(0, 6), [
+    ["Name", "Add item"],
+    ["Shape", "Rectangle"],
+    ["Click Link", "specux://screen/home/screen.yml?placement=activity-card&state=add-item-open"],
     ["Node ID", "addItem"],
     ["Screen", "Home (home)"],
     ["Screen State", "add-item-open"]
@@ -557,7 +559,7 @@ test("renders removable placement badges and toggles linked-preview picking", as
   ));
 });
 
-test("renders editable workflow node label, Screen, and Screen State properties", async () => {
+test("renders editable workflow node Name, Click Link, Screen, and Screen State properties", async () => {
   const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
   const panel = {
     children: [],
@@ -598,6 +600,8 @@ test("renders editable workflow node label, Screen, and Screen State properties"
       isWorkflowGraphEditingEnabled: () => graphEditingEnabled,
       isWorkflowStartNode: () => isStartNode,
       updateWorkflowNodeLabel: (value) => updates.push(["label", value]),
+      updateWorkflowNodeShape: (value) => updates.push(["shape", value]),
+      updateWorkflowNodeClickLink: (value) => updates.push(["click-link", value]),
       updateWorkflowNodeScreen: (value) => updates.push(["screen", value]),
       updateWorkflowNodeState: (value) => updates.push(["state", value])
     }
@@ -605,7 +609,17 @@ test("renders editable workflow node label, Screen, and Screen State properties"
 
   renderer.renderSelectedWorkflowNodeDetails(panel);
 
-  assert.equal(fields.get("Label").value, "Add item");
+  assert.equal(fields.get("Name").value, "Add item");
+  assert.equal(fields.get("Shape").value, "rectangle");
+  assert.deepEqual(fields.get("Shape").options.selectOptions, [
+    { value: "rectangle", label: "Rectangle" },
+    { value: "stadium", label: "Stadium" },
+    { value: "double-circle", label: "Double circle" }
+  ]);
+  assert.equal(
+    fields.get("Click Link").value,
+    "specux://screen/home/screen.yml?placement=activity-card&state=editing"
+  );
   assert.equal(fields.get("Screen").value, "home");
   assert.deepEqual(fields.get("Screen").options.selectOptions, [
     { value: "home", label: "Home (home)" },
@@ -616,11 +630,15 @@ test("renders editable workflow node label, Screen, and Screen State properties"
     { value: "default", label: "Default" },
     { value: "editing", label: "Editing (editing)" }
   ]);
-  fields.get("Label").onChange("Updated label");
+  fields.get("Name").onChange("Updated name");
+  fields.get("Shape").onChange("stadium");
+  fields.get("Click Link").onChange("specux://screen/settings/screen.yml");
   fields.get("Screen").onChange("settings");
   fields.get("Screen State").onChange("default");
   assert.deepEqual(updates, [
-    ["label", "Updated label"],
+    ["label", "Updated name"],
+    ["shape", "stadium"],
+    ["click-link", "specux://screen/settings/screen.yml"],
     ["screen", "settings"],
     ["state", "default"]
   ]);
@@ -643,10 +661,14 @@ test("renders editable workflow node label, Screen, and Screen State properties"
   panel.children = [];
   fields.clear();
   renderer.renderSelectedWorkflowNodeDetails(panel);
-  assert.ok(fields.has("Label"));
+  assert.ok(fields.has("Name"));
+  assert.ok(fields.has("Shape"));
+  assert.ok(fields.has("Click Link"));
   assert.ok(fields.has("Screen"));
   assert.ok(fields.has("Screen State"));
-  assert.equal(fields.get("Label").options.disabled, true);
+  assert.equal(fields.get("Name").options.disabled, true);
+  assert.equal(fields.get("Shape").options.disabled, true);
+  assert.equal(fields.get("Click Link").options.disabled, true);
   assert.equal(fields.get("Screen").options.disabled, true);
   assert.equal(fields.get("Screen State").options.disabled, true);
 
@@ -700,16 +722,28 @@ test("shows selected workflow edge details and edits its label", async () => {
         fields.set(label, { value, onChange, options });
       },
       isWorkflowGraphEditingEnabled: () => true,
-      updateWorkflowEdgeLabel: (edgeId, label) => updates.push([edgeId, label])
+      updateWorkflowEdgeLabel: (edgeId, label) => updates.push([edgeId, label]),
+      updateWorkflowEdgeType: (edgeId, type) => updates.push([edgeId, type])
     }
   });
 
   renderer.render();
 
+  assert.equal(fields.get("Type").value, "arrow");
+  assert.equal(fields.get("Type").options.id, "workflow-edge-type");
+  assert.deepEqual(fields.get("Type").options.selectOptions, [
+    { value: "arrow", label: "Solid arrow" },
+    { value: "dotted-arrow", label: "Dotted/dashed arrow" },
+    { value: "thick-arrow", label: "Thick arrow" }
+  ]);
   assert.equal(fields.get("Label").value, "Continue");
   assert.equal(fields.get("Label").options.id, "workflow-edge-label");
+  fields.get("Type").onChange("dotted-arrow");
   fields.get("Label").onChange("Complete");
-  assert.deepEqual(updates, [["edge-1", "Complete"]]);
+  assert.deepEqual(updates, [
+    ["edge-1", "dotted-arrow"],
+    ["edge-1", "Complete"]
+  ]);
   const detailPairs = [];
   for (let index = 0; index < panel.children.length - 1; index += 1) {
     if (panel.children[index].className === "detail-label") {
@@ -885,9 +919,13 @@ test("shows an unlinked selected workflow node and its missing target", async ()
     if (label.className !== "detail-label") continue;
     details.push([label.textContent, panel.children[index + 1].textContent]);
   }
-  assert.deepEqual(details.slice(0, 3), [
-    ["Label", "Draft step"],
-    ["Node ID", "draft"],
-    ["Target", "No Screen target"]
+  assert.deepEqual(details.slice(0, 4), [
+    ["Name", "Draft step"],
+    ["Shape", "Rectangle"],
+    ["Click Link", "No Click Link"],
+    ["Node ID", "draft"]
   ]);
+  assert.ok(details.some(([label, value]) =>
+    label === "Target" && value === "No Screen target"
+  ));
 });

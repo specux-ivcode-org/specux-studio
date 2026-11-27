@@ -51,7 +51,7 @@ function validateTransformOverrides(override, location, errors, groupValidation)
     errors.push(`${location} rotation override must be a number.`);
   }
   if (override.scale !== undefined && !groupValidation.isValidScale(override.scale)) {
-    errors.push(`${location} scale override must be a positive number or positive x/y factors.`);
+    errors.push(`${location} scale override factors must be finite non-zero numbers.`);
   }
   if (override.affine !== undefined && !groupValidation.isValidAffineMatrix(override.affine)) {
     errors.push(`${location} affine override must contain a non-singular a/b/c/d matrix.`);

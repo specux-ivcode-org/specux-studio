@@ -11,11 +11,11 @@ export function getScaleComponents(scale = 1) {
 }
 
 export function isValidScale(scale) {
-  if (typeof scale === "number") return Number.isFinite(scale) && scale > 0;
+  if (typeof scale === "number") return Number.isFinite(scale) && scale !== 0;
   return scale && typeof scale === "object" && !Array.isArray(scale) &&
     Object.keys(scale).every((key) => key === "x" || key === "y") &&
-    Number.isFinite(scale.x) && scale.x > 0 &&
-    Number.isFinite(scale.y) && scale.y > 0;
+    Number.isFinite(scale.x) && scale.x !== 0 &&
+    Number.isFinite(scale.y) && scale.y !== 0;
 }
 
 export function isValidAffineMatrix(matrix) {

@@ -58,7 +58,10 @@ export class ScreenMaterialRenderer {
   /** Checks whether editor interactions are enabled for the active view. */
   areEditorInteractionsEnabled() {
     const { state } = this;
-    return !state.isRenderOnly && !state.viewingWorkflow && !state.viewingTheme;
+    return !state.isRenderOnly &&
+      !state.viewingWorkflow &&
+      !state.viewingTheme &&
+      (state.selectionTool === undefined || state.selectionTool === "select");
   }
 
   /** Marks the host selection for the current editor state. */

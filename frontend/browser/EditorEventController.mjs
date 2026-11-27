@@ -5,6 +5,8 @@ export class EditorEventController {
   constructor({ state, services }) {
     this.state = state;
     this.services = services;
+    this.canvasPanModifierActive = false;
+    this.canvasSelectionModifierActive = false;
   }
 
   /** Attaches the configured event listeners to the editor controls. */
@@ -14,6 +16,9 @@ export class EditorEventController {
 
     // Connect the Screen preview and its alternate YAML view.
     this.bindScreenViewControls();
+
+    // Let Studio own canvas modifier keys and forward state to the active canvas.
+    this.bindCanvasKeyboardShortcuts();
 
     // Keep an explicit route back from Material authoring to the Screen workspace.
     this.bindMaterialReturn();
@@ -67,6 +72,80 @@ export class EditorEventController {
     // Open the current Screen preview in a separate tab.
     services.byId("screen-preview-new-tab").addEventListener("click", services.openScreenPreview);
 
+  }
+
+  /** Binds canvas modifier keys at the Studio layer and forwards state to its adapters. */
+  bindCanvasKeyboardShortcuts() {
+    const { document, window } = this.services;
+    document.addEventListener("keydown", (event) => this.handleCanvasKeyDown(event), true);
+    document.addEventListener("keyup", (event) => this.handleCanvasKeyUp(event), true);
+    window.addEventListener("blur", () => this.clearCanvasKeyboardModifiers());
+  }
+
+  /** Routes Space-pan and Ctrl-selection keydown events through canvas APIs. */
+  handleCanvasKeyDown(event) {
+    const { document } = this.services;
+    if (event.key === "Control") {
+      if (this.isTextEditingShortcutTarget(event.target) ||
+          document.querySelector("dialog[open]") ||
+          this.canvasSelectionModifierActive) return;
+      this.canvasSelectionModifierActive = true;
+      this.services.setCanvasModifierSelectionActive?.(true);
+      return;
+    }
+    if (event.code !== "Space" || this.isInteractiveShortcutTarget(event.target) ||
+        document.querySelector("dialog[open]")) return;
+    if (this.canvasPanModifierActive) {
+      event.preventDefault();
+      return;
+    }
+    if (!this.services.setCanvasPanModifierActive?.(true)) return;
+    this.canvasPanModifierActive = true;
+    event.preventDefault();
+  }
+
+  /** Releases canvas modifier state when Space or Ctrl is released. */
+  handleCanvasKeyUp(event) {
+    if (event.key === "Control" && this.canvasSelectionModifierActive) {
+      this.clearCanvasSelectionModifier();
+      return;
+    }
+    if (event.code !== "Space" || !this.canvasPanModifierActive) return;
+    this.clearCanvasPanModifier();
+    event.preventDefault();
+  }
+
+  /** Clears every canvas modifier when the Studio window loses focus. */
+  clearCanvasKeyboardModifiers() {
+    this.clearCanvasPanModifier();
+    this.clearCanvasSelectionModifier();
+  }
+
+  /** Releases the modifier from every canvas when Space is released or focus leaves Studio. */
+  clearCanvasPanModifier() {
+    if (!this.canvasPanModifierActive) return;
+    this.canvasPanModifierActive = false;
+    this.services.setCanvasPanModifierActive?.(false);
+  }
+
+  /** Releases the modifier-based selection state when Ctrl is released or Studio blurs. */
+  clearCanvasSelectionModifier() {
+    if (!this.canvasSelectionModifierActive) return;
+    this.canvasSelectionModifierActive = false;
+    this.services.setCanvasModifierSelectionActive?.(false);
+  }
+
+  /** Keeps focused controls from losing their native Space activation behavior. */
+  isInteractiveShortcutTarget(target) {
+    return target?.isContentEditable ||
+      ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(target?.tagName) ||
+      target?.getAttribute?.("role") === "button";
+  }
+
+  /** Keeps Ctrl-selection from changing canvas selection while editing text fields. */
+  isTextEditingShortcutTarget(target) {
+    return target?.isContentEditable ||
+      ["INPUT", "SELECT", "TEXTAREA"].includes(target?.tagName);
   }
 
   /** Binds the persistent toggle for contextual spec indicators. */
@@ -260,21 +339,32 @@ export class EditorEventController {
     return true;
   }
 
-  /** Deletes selected placements from the active Screen with the Delete key. */
+  /** Routes Delete to the active canvas host after respecting local editing controls. */
   bindDeleteShortcut() {
+    this.services.document.addEventListener("keydown", (event) =>
+      this.handleDeleteShortcut(event)
+    );
+  }
+
+  /** Applies Delete to selected Screen placements when their workspace is active. */
+  handleDeleteShortcut(event) {
     const { services } = this;
-    services.document.addEventListener("keydown", (event) => {
-      if (event.key !== "Delete" || event.defaultPrevented ||
-          event.altKey || event.ctrlKey || event.metaKey ||
-          services.document.querySelector("dialog[open]") ||
-          this.isTransientTextEditor(services.document.activeElement) ||
-          this.isInteractiveDeleteTarget(event.target) ||
-          !services.canDeleteSelectedPlacements()) return;
-      event.preventDefault();
-      services.deleteSelectedPlacements().catch((error) =>
-        services.showEditorMessage("Could not delete placements", error.message || String(error))
-      );
-    });
+    if (!this.isDeleteShortcutContext(event)) return;
+    if (!services.canDeleteSelectedPlacements?.()) return;
+    event.preventDefault();
+    services.deleteSelectedPlacements().catch((error) =>
+      services.showEditorMessage("Could not delete placements", error.message || String(error))
+    );
+  }
+
+  /** Ignores Delete while another host control or editing surface owns it. */
+  isDeleteShortcutContext(event) {
+    const { services } = this;
+    if (event.key !== "Delete" || event.defaultPrevented ||
+        event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (services.document.querySelector("dialog[open]")) return false;
+    return !this.isTransientTextEditor(services.document.activeElement) &&
+      !this.isInteractiveDeleteTarget(event.target);
   }
 
   /** Keeps focused controls and links from triggering the placement shortcut. */

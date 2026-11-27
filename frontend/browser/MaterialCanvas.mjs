@@ -7,8 +7,15 @@ import {
   multiplyAffineMatrices,
   serializeScale
 } from "../../shared/ScreenGroups.mjs";
+import {
+  defaultMaterialPosition,
+  nextMaterialPosition
+} from "./ScreenCanvasModel.mjs";
+
+export { defaultMaterialPosition, nextMaterialPosition } from "./ScreenCanvasModel.mjs";
 
 const HANDLE_DIRECTIONS = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+const POSITIVE_RESIZE_DIRECTIONS = new Set(["e", "s", "se"]);
 const MIN_SIZE = 24;
 const CONTROL_SIZE = 10;
 const ROTATE_HANDLE_OFFSET = 21;
@@ -25,29 +32,10 @@ const RESIZE_CURSORS = {
   nw: "nwse-resize"
 };
 
-/** Returns a non-overlapping starting position for a Material placement. */
-export function defaultMaterialPosition(index) {
-  return {
-    x: 36 + (index % 4) * 240,
-    y: 36 + Math.floor(index / 4) * 190
-  };
-}
-
-/** Finds the next available Material position for the requested size. */
-export function nextMaterialPosition(materials, size) {
-  let lowestBottom = null;
-  for (const [index, material] of materials.entries()) {
-    const position = material.position || defaultMaterialPosition(index);
-    const materialBounds = material.size && material.position
-      ? getScreenPlacementBounds(material)
-      : { y: position.y, height: size.height };
-    const bottom = materialBounds.y + materialBounds.height;
-    lowestBottom = Math.max(lowestBottom ?? bottom, bottom);
-  }
-  return {
-    x: 36,
-    y: lowestBottom === null ? 36 : Math.ceil(lowestBottom + 24)
-  };
+/** Keeps a scale factor away from zero without discarding its mirror direction. */
+function constrainSignedScale(value, minimumMagnitude, fallbackSign) {
+  if (Math.abs(value) >= minimumMagnitude) return value;
+  return (Math.sign(value) || fallbackSign || 1) * minimumMagnitude;
 }
 
 /** Renders and manipulates Material placements on the Screen canvas. */
@@ -57,6 +45,12 @@ export class MaterialCanvas {
   constructor({ state, services }) {
     this.state = state;
     this.services = services;
+    this.modifierSelectionActive = false;
+  }
+
+  /** Lets the host enable modifier-based selection without canvas-owned key listeners. */
+  setModifierSelectionActive(isActive) {
+    this.modifierSelectionActive = Boolean(isActive);
   }
 
   /** Creates a positioned canvas frame for a Material instance or group. */
@@ -151,6 +145,7 @@ export class MaterialCanvas {
   ) {
     if (this.shouldConfigureInteractions()) {
       const isNestedPlacement = path.length > 1;
+      this.addSelectionOutline(frame);
       if (!isNestedPlacement) this.addControls(frame);
       this.configureInteractions(
         frame,
@@ -171,7 +166,7 @@ export class MaterialCanvas {
   shouldConfigureInteractions() {
     return !this.state.isRenderOnly &&
         !this.state.viewingSpec &&
-        !this.state.viewingWorkflow &&
+        (!this.state.viewingWorkflow || this.state.allowViewModeInteractions) &&
         !this.state.viewingTheme;
   }
 
@@ -245,17 +240,6 @@ export class MaterialCanvas {
 
   /** Adds the controls for the current editor state. */
   addControls(frame) {
-    const outline = this.services.document.createElementNS(SVG_NAMESPACE, "svg");
-    outline.setAttribute("class", "material-selection-outline");
-    outline.setAttribute("aria-hidden", "true");
-    const outlineRect = this.services.document.createElementNS(SVG_NAMESPACE, "rect");
-    outlineRect.setAttribute("vector-effect", "non-scaling-stroke");
-    outline.append(outlineRect);
-    outline.selectionRect = outlineRect;
-    frame.selectionOutline = outline;
-    frame.append(outline);
-    this.updateSelectionOutline(frame);
-
     for (const direction of HANDLE_DIRECTIONS) {
       const handle = this.services.document.createElement("button");
       handle.type = "button";
@@ -273,6 +257,20 @@ export class MaterialCanvas {
     this.updateSelectionOutline(frame);
   }
 
+  /** Adds the visible selection boundary without adding placement handles. */
+  addSelectionOutline(frame) {
+    const outline = this.services.document.createElementNS(SVG_NAMESPACE, "svg");
+    outline.setAttribute("class", "material-selection-outline");
+    outline.setAttribute("aria-hidden", "true");
+    const outlineRect = this.services.document.createElementNS(SVG_NAMESPACE, "rect");
+    outlineRect.setAttribute("vector-effect", "non-scaling-stroke");
+    outline.append(outlineRect);
+    outline.selectionRect = outlineRect;
+    frame.selectionOutline = outline;
+    frame.append(outline);
+    this.updateSelectionOutline(frame);
+  }
+
   /** Updates the selection outline to reflect the latest editor state. */
   updateSelectionOutline(frame) {
     const outline = frame.selectionOutline;
@@ -284,12 +282,13 @@ export class MaterialCanvas {
     }
 
     const matrix = frame.selectionBoundsMatrix || IDENTITY_MATRIX;
-    const boundsWidth = Math.round(
-      (Math.abs(matrix.a) * width + Math.abs(matrix.c) * height) * 1000
-    ) / 1000;
-    const boundsHeight = Math.round(
-      (Math.abs(matrix.b) * width + Math.abs(matrix.d) * height) * 1000
-    ) / 1000;
+    const padding = this.getSelectionPadding();
+    const boundsWidth = Math.round((
+      Math.abs(matrix.a) * width + Math.abs(matrix.c) * height + padding * 2
+    ) * 1000) / 1000;
+    const boundsHeight = Math.round((
+      Math.abs(matrix.b) * width + Math.abs(matrix.d) * height + padding * 2
+    ) * 1000) / 1000;
     outline.style.left = `${(width - boundsWidth) / 2}px`;
     outline.style.top = `${(height - boundsHeight) / 2}px`;
     outline.style.right = "auto";
@@ -301,6 +300,7 @@ export class MaterialCanvas {
     outline.selectionRect.setAttribute("y", "0.5");
     outline.selectionRect.setAttribute("width", String(boundsWidth - 1));
     outline.selectionRect.setAttribute("height", String(boundsHeight - 1));
+    outline.selectionRect.style.strokeWidth = `${this.getSelectionBorderWidth()}px`;
 
     const center = { x: width / 2, y: height / 2 };
     const boundsCenter = { x: boundsWidth / 2, y: boundsHeight / 2 };
@@ -312,6 +312,24 @@ export class MaterialCanvas {
       center,
       boundsCenter
     );
+  }
+
+  /** Returns the configured non-negative selection padding in canvas pixels. */
+  getSelectionPadding() {
+    const padding = this.state.selectionPadding ?? 0;
+    if (!Number.isFinite(padding) || padding < 0) {
+      throw new Error("Selection padding must be a non-negative finite number.");
+    }
+    return padding;
+  }
+
+  /** Returns the configured non-negative selection border width in screen pixels. */
+  getSelectionBorderWidth() {
+    const borderWidth = this.state.selectionBorderWidth ?? 2;
+    if (!Number.isFinite(borderWidth) || borderWidth < 0) {
+      throw new Error("Selection border width must be a non-negative finite number.");
+    }
+    return borderWidth;
   }
 
   /** Repositions resize handles at the transformed selection bounds. */
@@ -365,15 +383,43 @@ export class MaterialCanvas {
     };
 
     /** Updates the gesture for the current editor state. */
-    const beginGesture = (event, mode, direction = "") =>
-      this.beginGesture(context, event, mode, direction);
+    const beginGesture = (event, mode, direction = "", options = {}) =>
+      this.beginGesture(context, event, mode, direction, options);
 
     frame._beginMaterialGesture = beginGesture;
+    frame._handleMaterialPointerMove = (event) => this.handlePointerMove(context, event);
     if (isScreenGroup(instance)) {
+      frame.addEventListener("click", (event) =>
+        this.suppressMovedPlacementClick(event, frame), true);
       frame.addEventListener("pointerdown", (event) =>
         this.handleGroupPointerDown(event, frame, path), true);
+      frame.addEventListener("click", (event) =>
+        this.handleGroupClick(event, frame, path));
     } else if (path.length === 1) {
-      host.addEventListener("pointerdown", (event) => beginGesture(event, "move"));
+      frame.addEventListener("click", (event) =>
+        this.suppressMovedPlacementClick(event, frame), true);
+      host.addEventListener("pointerdown", (event) => {
+        if (!this.isInteractiveTarget(event)) {
+          if (this.isMultiSelectActive() && !this.isPlacementSelected(path)) return;
+          beginGesture(event, "move");
+          return;
+        }
+        if (!this.isSelectionGestureActive()) return;
+        if (this.isMultiSelectActive()) {
+          if (this.isPlacementSelected(path)) {
+            this.startPendingInteractiveMove(frame, event);
+          }
+          return;
+        }
+        this.services.selectInstance(
+          path,
+          instance.src || null,
+          { toggle: this.isModifierSelectionActive() }
+        );
+        this.startPendingInteractiveMove(frame, event);
+      });
+      frame.addEventListener("click", (event) =>
+        this.selectPlacementOnClick(event, instance, path));
     }
 
     frame.querySelectorAll(".material-resize-control").forEach((handle) => {
@@ -394,61 +440,220 @@ export class MaterialCanvas {
 
   /** Handles group pointer down events and applies the corresponding editor action. */
   handleGroupPointerDown(event, frame, path) {
-    if (event.button !== 0 || event.target?.closest?.(".material-control")) return;
+    if (!this.isGroupPointerDownValid(event)) return;
     const frames = event.composedPath().filter((node) =>
       node?.classList?.contains("material-frame")
     );
     const targetFrame = frames[0] || frame;
     const targetPath = this.readPlacementPath(targetFrame) || path;
-    if (event.ctrlKey) {
-      this.services.selectInstance(
-        targetPath,
-        targetFrame.dataset.materialSrc || null,
-        { toggle: true }
-      );
-      event.preventDefault();
-      event.stopPropagation();
+    if (this.selectPlacementWithModifier(
+      event,
+      targetPath,
+      targetFrame.dataset.materialSrc || null
+    )) return;
+    const gestureFrame = this.getGroupGestureFrame(frames, frame);
+    if (!this.canStartMultiSelectGesture(path)) return;
+    if (this.isInteractiveTarget(event)) {
+      this.startPendingInteractiveMove(gestureFrame, event);
       return;
     }
-    const groupFrames = frames.filter((candidate) =>
-      candidate.classList.contains("material-group-frame")
-    );
-    const gestureFrame = groupFrames.at(-1) || frame;
     gestureFrame._beginMaterialGesture?.(event, "move");
   }
 
-  /** Updates the gesture for the current editor state. */
-  beginGesture(context, event, mode, direction) {
-    if (!this.canBeginGesture(event, mode)) return;
+  /** Excludes non-primary and resize-control pointer downs from group selection. */
+  isGroupPointerDownValid(event) {
+    return event.button === 0 && !event.target?.closest?.(".material-control");
+  }
+
+  /** Returns the outer group frame that owns a nested placement gesture. */
+  getGroupGestureFrame(frames, fallback) {
+    const groups = frames.filter((candidate) =>
+      candidate.classList.contains("material-group-frame")
+    );
+    return groups.at(-1) || fallback;
+  }
+
+  /** Allows Multi-select dragging only when the clicked group is already selected. */
+  canStartMultiSelectGesture(path) {
+    return !this.isMultiSelectActive() || this.isPlacementSelected(path);
+  }
+
+  /** Applies a modifier-based toggle in hosts that retain that interaction. */
+  selectPlacementWithModifier(event, path, source) {
+    if (!this.isModifierSelectionActive()) return false;
+    this.services.selectInstance(path, source, { toggle: true });
     event.preventDefault();
     event.stopPropagation();
+    return true;
+  }
+
+  /** Starts a placement move only after an interactive child receives a real drag. */
+  startPendingInteractiveMove(frame, event) {
+    if (frame._pendingInteractiveMove ||
+        !this.canBeginGesture(event, "move", true)) return;
+    const documentObject = this.services.document;
+    const pending = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY
+    };
+    const finish = () => {
+      documentObject.removeEventListener("pointermove", handleMove, true);
+      documentObject.removeEventListener("pointerup", handleEnd, true);
+      documentObject.removeEventListener("pointercancel", handleEnd, true);
+      if (frame._pendingInteractiveMove === pending) {
+        frame._pendingInteractiveMove = null;
+      }
+    };
+    const handleMove = (moveEvent) => {
+      if (moveEvent.pointerId !== pending.pointerId) return;
+      if (Math.abs(moveEvent.clientX - pending.startX) < 3 &&
+          Math.abs(moveEvent.clientY - pending.startY) < 3) return;
+      finish();
+      frame._beginMaterialGesture?.(
+        event,
+        "move",
+        "",
+        { allowInteractiveMove: true }
+      );
+      if (!frame._materialGesture) return;
+      frame._handleMaterialPointerMove?.(moveEvent);
+      moveEvent.stopPropagation();
+    };
+    const handleEnd = (endEvent) => {
+      if (endEvent.pointerId === pending.pointerId) finish();
+    };
+    frame._pendingInteractiveMove = pending;
+    documentObject.addEventListener("pointermove", handleMove, true);
+    documentObject.addEventListener("pointerup", handleEnd, true);
+    documentObject.addEventListener("pointercancel", handleEnd, true);
+  }
+
+  /** Selects the outer group after an interactive child receives its click. */
+  handleGroupClick(event, frame, path) {
+    if (!this.isActiveGroupClick(event, frame)) return;
+    if (this.isMultiSelectActive()) {
+      this.services.selectInstance(path, frame.dataset.materialSrc || null, { toggle: true });
+      return;
+    }
+    if (!this.isInteractiveTarget(event) &&
+        this.state.moveEnabled !== false &&
+        this.state.panToolActive !== true) return;
+    this.services.selectInstance(path, frame.dataset.materialSrc || null);
+  }
+
+  /** Checks whether the click belongs to the active outer group and selection mode. */
+  isActiveGroupClick(event, frame) {
+    const multiSelect = this.isMultiSelectActive();
+    if (this.state.panToolActive === true ||
+        (this.state.selectionTool !== undefined &&
+         this.state.selectionTool !== "select" && !multiSelect)) return false;
+    const groupFrames = event.composedPath().filter((node) =>
+      node?.classList?.contains("material-group-frame")
+    );
+    return groupFrames.at(-1) === frame;
+  }
+
+  /** Updates the gesture for the current editor state. */
+  beginGesture(context, event, mode, direction, { allowInteractiveMove = false } = {}) {
+    const interactiveMove = mode === "move" && allowInteractiveMove;
+    if (!this.isResizeDirectionEnabled(mode, direction)) return;
+    if (!this.canBeginGesture(event, mode, interactiveMove)) return;
+    if (!interactiveMove) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     if (!this.selectPlacementForGesture(context, event, mode)) return;
     const geometry = this.getGestureGeometry(context, event);
     const gesture = this.createGestureState(context, event, mode, direction, geometry);
+    gesture.suppressInteractiveClick = interactiveMove;
     this.initializeGestureSelection(gesture, event, geometry.canvasBounds);
     context.frame._materialGesture = gesture;
     if (mode !== "move") this.captureGesturePointer(context.frame, event, gesture);
   }
 
+  /** Restricts positive Material resizing to handles that grow from the top-left origin. */
+  isResizeDirectionEnabled(mode, direction) {
+    return mode !== "resize" ||
+      this.state.scaleType !== "positive" ||
+      POSITIVE_RESIZE_DIRECTIONS.has(direction);
+  }
+
   /** Checks whether the current preview context allows a pointer gesture. */
-  canBeginGesture(event, mode) {
-    if (event.button !== 0) return false;
+  canBeginGesture(event, mode, allowInteractiveMove = false) {
+    if (event.button !== 0 || !this.isSelectionGestureActive()) return false;
+    if (!this.isGestureActionEnabled(mode)) return false;
+    if (mode === "resize" && this.state.scaleType === null) return false;
     if (mode === "move" && this.state.viewingSpec) return false;
-    return mode !== "move" || !this.isInteractiveTarget(event);
+    return mode !== "move" || !this.isInteractiveTarget(event, allowInteractiveMove);
+  }
+
+  /** Returns whether Pan and the active selection type allow placement gestures. */
+  isSelectionGestureActive() {
+    return this.state.panToolActive !== true &&
+      (this.state.selectionTool === undefined ||
+       this.state.selectionTool === "select" ||
+       this.isMultiSelectActive());
+  }
+
+  /** Prevents a completed placement drag from activating the child under the pointer. */
+  suppressMovedPlacementClick(event, frame) {
+    if (!frame._suppressNextClick) return;
+    frame._suppressNextClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  /** Checks whether the requested placement action is enabled. */
+  isGestureActionEnabled(mode) {
+    if (mode === "move") {
+      return this.state.moveEnabled !== false && this.state.panToolActive !== true;
+    }
+    if (mode === "rotate") return this.state.rotationEnabled !== false;
+    return true;
   }
 
   /** Selects the placement for gesture and updates the related editor state. */
   selectPlacementForGesture({ instance, path }, event, mode) {
     if (mode !== "move") return true;
-    const selected = this.state.activeInstancePaths?.some((selectedPath) =>
-      this.samePath(selectedPath, path)
-    ) || this.samePath(this.state.activeInstancePath || [], path);
-    if (event.ctrlKey) {
+    const selected = this.isPlacementSelected(path);
+    if (this.isModifierSelectionActive()) {
       this.services.selectInstance(path, instance.src || null, { toggle: true });
       return false;
     }
+    if (this.isMultiSelectActive()) return selected;
     if (!selected) this.services.selectInstance(path, instance.src || null);
     return true;
+  }
+
+  /** Selects placements on click when Move is off or Multi-select is active. */
+  selectPlacementOnClick(event, instance, path) {
+    if (event.button !== 0 ||
+        !this.isSelectionGestureActive() ||
+        event.target?.closest?.(".material-control")) return;
+    const multiSelect = this.isMultiSelectActive();
+    if (!multiSelect &&
+        (this.state.moveEnabled !== false || this.isInteractiveTarget(event))) return;
+    this.services.selectInstance(path, instance.src || null, {
+      toggle: multiSelect || this.isModifierSelectionActive()
+    });
+  }
+
+  /** Returns whether the active mode toggles placement selection by click. */
+  isMultiSelectActive() {
+    return this.state.selectionTool === "multi-select";
+  }
+
+  /** Returns whether a placement path is part of the current selection. */
+  isPlacementSelected(path) {
+    return this.state.activeInstancePaths?.some((selectedPath) =>
+      this.samePath(selectedPath, path)
+    ) || this.samePath(this.state.activeInstancePath || [], path);
+  }
+
+  /** Returns whether the host has activated its selection modifier shortcut. */
+  isModifierSelectionActive() {
+    return this.modifierSelectionActive;
   }
 
   /** Returns the captured bounds and transform for the active canvas gesture. */
@@ -486,7 +691,7 @@ export class MaterialCanvas {
       startPosition: { ...transform.position },
       startSize,
       isGroup: transform.isGroup,
-      scaleType: this.state.scaleType || "xy",
+      scaleType: this.state.scaleType ?? "xy",
       startRotation: transform.rotation,
       startAngle: Math.atan2(geometry.startPointer.y, geometry.startPointer.x),
       canvasScaleX: geometry.canvasScaleX || 1,
@@ -540,6 +745,7 @@ export class MaterialCanvas {
     this.captureGesturePointer(frame, event, gesture);
     this.applyGesturePointerChange(context, event, gesture, pointerDelta, isMultiSelection);
     gesture.changed = true;
+    if (gesture.suppressInteractiveClick) frame._suppressNextClick = true;
     this.persistGestureChanges(context, gesture, isMultiSelection);
   }
 
@@ -666,7 +872,9 @@ export class MaterialCanvas {
 
   /** Checks whether the gesture changed group geometry that must be persisted. */
   shouldUpdateGroupGeometry(gesture, isGroup) {
-    return gesture.mode === "resize" && gesture.scaleType === "xy" && isGroup;
+    return gesture.mode === "resize" &&
+      ["xy", "positive"].includes(gesture.scaleType) &&
+      isGroup;
   }
 
   /** Ends the gesture for the current editor state. */
@@ -679,6 +887,12 @@ export class MaterialCanvas {
       frame.releasePointerCapture(event.pointerId);
     }
     this.restoreGestureCursor(frame, gesture);
+    if (event.type === "pointercancel") frame._suppressNextClick = false;
+    else if (gesture.suppressInteractiveClick && gesture.changed) {
+      setTimeout(() => {
+        frame._suppressNextClick = false;
+      }, 0);
+    }
     if (gesture.changed) {
       this.services.markEdited(screen.file);
       this.services.renderInspector();
@@ -691,25 +905,49 @@ export class MaterialCanvas {
       this.resizeUsingTransformScale(transform, gesture, localDelta);
       return;
     }
+    if (gesture.scaleType === "positive") {
+      this.resizeUsingPositiveDimensions(transform, gesture, localDelta);
+      return;
+    }
     this.resizeUsingDimensions(transform, gesture, localDelta);
   }
 
-  /** Resizes the using transform scale within its configured bounds. */
+  /** Resizes from the fixed top-left origin without allowing mirrored dimensions. */
+  resizeUsingPositiveDimensions(transform, gesture, localDelta) {
+    const direction = gesture.direction;
+    let width = Math.max(
+      MIN_SIZE,
+      gesture.startSize.width + (direction.includes("e") ? localDelta.x : 0)
+    );
+    let height = Math.max(
+      MIN_SIZE,
+      gesture.startSize.height + (direction.includes("s") ? localDelta.y : 0)
+    );
+    if (gesture.isGroup && gesture.groupGeometry.length) {
+      ({ width, height } = this.ensureGroupMinimumSize(width, height, gesture));
+    }
+    transform.scale = { ...gesture.startScale };
+    this.applyDimensionResize(transform, gesture, width, height);
+  }
+
+  /** Resizes a placement by changing its signed transform scale. */
   resizeUsingTransformScale(transform, gesture, localDelta) {
     const direction = gesture.direction;
     const scale = { ...gesture.startScale };
     if (direction.includes("e") || direction.includes("w")) {
       const signedDeltaX = direction.includes("w") ? -localDelta.x : localDelta.x;
-      scale.x = Math.max(
+      scale.x = constrainSignedScale(
+        scale.x * (1 + signedDeltaX / gesture.startSize.width),
         MIN_SIZE / gesture.startSize.width,
-        scale.x * (1 + signedDeltaX / gesture.startSize.width)
+        Math.sign(gesture.startScale.x)
       );
     }
     if (direction.includes("s") || direction.includes("n")) {
       const signedDeltaY = direction.includes("n") ? -localDelta.y : localDelta.y;
-      scale.y = Math.max(
+      scale.y = constrainSignedScale(
+        scale.y * (1 + signedDeltaY / gesture.startSize.height),
         MIN_SIZE / gesture.startSize.height,
-        scale.y * (1 + signedDeltaY / gesture.startSize.height)
+        Math.sign(gesture.startScale.y)
       );
     }
     transform.scale = scale;
@@ -723,21 +961,53 @@ export class MaterialCanvas {
     };
   }
 
-  /** Resizes the using dimensions within its configured bounds. */
+  /** Resizes a placement's positive dimensions and mirrors it across crossed anchors. */
   resizeUsingDimensions(transform, gesture, localDelta) {
     const direction = gesture.direction;
-    let width = gesture.startSize.width;
-    let height = gesture.startSize.height;
-    if (direction.includes("e")) width += localDelta.x;
-    if (direction.includes("w")) width -= localDelta.x;
-    if (direction.includes("s")) height += localDelta.y;
-    if (direction.includes("n")) height -= localDelta.y;
-    width = Math.max(MIN_SIZE, width);
-    height = Math.max(MIN_SIZE, height);
+    const signedWidth = this.getSignedResizedDimension(
+      gesture.startSize.width,
+      localDelta.x,
+      direction.includes("e"),
+      direction.includes("w")
+    );
+    const signedHeight = this.getSignedResizedDimension(
+      gesture.startSize.height,
+      localDelta.y,
+      direction.includes("s"),
+      direction.includes("n")
+    );
+    let width = Math.max(MIN_SIZE, Math.abs(signedWidth));
+    let height = Math.max(MIN_SIZE, Math.abs(signedHeight));
     if (gesture.isGroup && gesture.groupGeometry.length) {
       ({ width, height } = this.ensureGroupMinimumSize(width, height, gesture));
     }
+    transform.scale = {
+      x: this.getDimensionResizeScale(
+        gesture.startScale.x,
+        signedWidth,
+        direction.includes("e") || direction.includes("w")
+      ),
+      y: this.getDimensionResizeScale(
+        gesture.startScale.y,
+        signedHeight,
+        direction.includes("n") || direction.includes("s")
+      )
+    };
     this.applyDimensionResize(transform, gesture, width, height);
+  }
+
+  /** Applies the signed pointer delta for one resized dimension. */
+  getSignedResizedDimension(startSize, delta, growsWithPositiveDelta, growsWithNegativeDelta) {
+    return startSize +
+      (growsWithPositiveDelta ? delta : 0) -
+      (growsWithNegativeDelta ? delta : 0);
+  }
+
+  /** Retains the starting scale unless the corresponding dimension is resized. */
+  getDimensionResizeScale(startScale, signedDimension, isResized) {
+    return isResized
+      ? startScale * (Math.sign(signedDimension) || 1)
+      : startScale;
   }
 
   /** Ensures the group minimum size for the current editor state. */
@@ -769,7 +1039,10 @@ export class MaterialCanvas {
     const oldAnchor = this.resizeAnchor(gesture.startSize, gesture.direction);
     const newAnchor = this.resizeAnchor(transform.size, gesture.direction);
     const oldOffset = this.transformVector(gesture.startPlacementMatrix, oldAnchor);
-    const newOffset = this.transformVector(gesture.startPlacementMatrix, newAnchor);
+    const newOffset = this.transformVector(
+      getScreenPlacementMatrix(transform),
+      newAnchor
+    );
     transform.position = {
       x: Math.round(gesture.startPosition.x + oldCenter.x - newCenter.x +
         oldOffset.x - newOffset.x),
@@ -916,8 +1189,11 @@ export class MaterialCanvas {
       x: anchor.x + (center.x - anchor.x) * ratios.x,
       y: anchor.y + (center.y - anchor.y) * ratios.y
     };
-    if (scaleType === "xy") this.resizeSelectionItemDimensions(item, ratios);
-    else this.resizeSelectionItemTransform(item, ratios);
+    if (scaleType === "xy" || scaleType === "positive") {
+      this.resizeSelectionItemDimensions(item, ratios);
+    } else {
+      this.resizeSelectionItemTransform(item, ratios);
+    }
     transform.position = {
       x: nextCenter.x - transform.size.width / 2,
       y: nextCenter.y - transform.size.height / 2
@@ -1102,8 +1378,9 @@ export class MaterialCanvas {
   }
 
   /** Checks whether the event target is a canvas control that should receive interaction. */
-  isInteractiveTarget(event) {
-    return event.composedPath().some((node) =>
+  isInteractiveTarget(event, allowInteractiveMove = false) {
+    if (allowInteractiveMove) return false;
+    return (event.composedPath?.() || []).some((node) =>
       node?.matches?.(
         "a, button, input, select, textarea, [contenteditable='true']"
       )

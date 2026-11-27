@@ -51,6 +51,10 @@ test("parses and serializes the supported workflow source without changing conte
       stateId: "add-item-open"
     }
   );
+  assert.equal(
+    parseWorkflowClickDirectives(serializeWorkflowGraph(graph)).clickLinks.get("addItem"),
+    "specux://screen/home/screen.yml?placement=add-item&state=add-item-open"
+  );
 });
 
 test("round-trips quoted node labels and preserves comments and line endings", async () => {
@@ -115,6 +119,74 @@ test("supports stadium workflow roots and preserves their shape when renamed", a
   renameWorkflowNode(graph, "home", "Landing");
 
   assert.match(serializeWorkflowGraph(graph), /landing\("Landing"\):::workflowRoot/);
+});
+
+test("changes node shapes while preserving labels, classes, edges, and click directives", async () => {
+  const { parseWorkflowGraph, serializeWorkflowGraph, setWorkflowNodeShape } =
+    await loadGraphModel();
+  const source = [
+    "flowchart LR",
+    '  start(("Start")):::workflowRoot',
+    '  step["Details"]:::workflowStep',
+    "  start --> step",
+    '  click step href "specux://screen/workbench/screen.yml"'
+  ].join("\n");
+  const graph = parseWorkflowGraph(source);
+
+  assert.equal(setWorkflowNodeShape(graph, "step", "stadium"), true);
+  assert.equal(setWorkflowNodeShape(graph, "step", "stadium"), false);
+  assert.equal(setWorkflowNodeShape(graph, "start", "rectangle"), true);
+  assert.throws(
+    () => setWorkflowNodeShape(graph, "step", "hexagon"),
+    /Unsupported workflow node shape/
+  );
+  assert.throws(
+    () => setWorkflowNodeShape(graph, "missing", "rectangle"),
+    /does not exist/
+  );
+  assert.equal(serializeWorkflowGraph(graph), [
+    "flowchart LR",
+    '  start["Start"]:::workflowRoot',
+    '  step("Details"):::workflowStep',
+    "  start --> step",
+    '  click step href "specux://screen/workbench/screen.yml"'
+  ].join("\n"));
+});
+
+test("parses and serializes only directed solid, dotted, and thick edge types", async () => {
+  const { parseWorkflowGraph, serializeWorkflowGraph } = await loadGraphModel();
+  const source = [
+    "flowchart LR",
+    '  a["A"]',
+    '  b["B"]',
+    '  c["C"]',
+    '  d["D"]',
+    "  a -->|Arrow| b",
+    "  b -.->|Dotted arrow| c",
+    "  c ==> d"
+  ].join("\n");
+  const graph = parseWorkflowGraph(source);
+
+  assert.equal(graph.editable, true, graph.reason);
+  assert.deepEqual(graph.edges.map(({ source: from, target, type, label }) => ({
+    source: from,
+    target,
+    type,
+    label
+  })), [
+    { source: "a", target: "b", type: "arrow", label: "Arrow" },
+    { source: "b", target: "c", type: "dotted-arrow", label: "Dotted arrow" },
+    { source: "c", target: "d", type: "thick-arrow", label: "" }
+  ]);
+  assert.equal(serializeWorkflowGraph(graph), source);
+});
+
+test("does not treat non-arrow lines as workflow connections", async () => {
+  const { parseWorkflowGraph } = await loadGraphModel();
+  for (const syntax of ["---", "-.-", "==="]) {
+    const graph = parseWorkflowGraph(`flowchart LR\n  first ${syntax} second`);
+    assert.equal(graph.editable, false, `Expected ${syntax} to be unsupported.`);
+  }
 });
 
 test("keeps a Home workflow graph-editable without depending on a project fixture", async () => {

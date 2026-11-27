@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Screen canvas workbench</title>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/workbench.css">
+  </head>
+  <body class="canvas-workbench">
+    <header class="workbench-header">
+      <div>
+        <p class="workbench-eyebrow">SpecUX canvas workbench</p>
+        <h1>Screen and Material canvas</h1>
+      </div>
+      <label class="workbench-fixture-picker">
+        Preset
+        <select id="fixture-select" aria-label="Canvas preset"></select>
+      </label>
+      <div class="workbench-actions">
+        <button id="remove-material" type="button">Remove selected</button>
+        <button id="reload-fixture" type="button">Reset fixture</button>
+      </div>
+    </header>
+    <main class="screen-workbench-main">
+      <aside class="workbench-help">
+        <strong id="fixture-name"></strong>
+        <p>Select chooses one placement, Drag to select draws a marquee, and Multi-select toggles placements when clicked. Pan temporarily pauses the active type without clearing selection; turning Pan off resumes it. Move, Resize, and Rotate can be enabled independently. Positive scale keeps a Material's top-left origin fixed and does not mirror it. Studio owns keyboard shortcuts; this tester exposes pointer and tool controls only. Changes stay in this page and are never saved to a project.</p>
+        <p id="workbench-status" role="status" aria-live="polite"></p>
+        <section class="workbench-tool-controls" aria-labelledby="workbench-tools-heading">
+          <h2 id="workbench-tools-heading">Tools</h2>
+          <h3>Selection type</h3>
+          <div class="workbench-tool-group" role="group" aria-label="Selection type">
+            <button
+              class="workbench-tool-button"
+              data-selection-tool="select"
+              type="button"
+              aria-pressed="true"
+            >Select</button>
+            <button
+              class="workbench-tool-button"
+              data-selection-tool="marquee"
+              type="button"
+              aria-label="Drag to select"
+              aria-pressed="false"
+            >Drag to select</button>
+            <button
+              class="workbench-tool-button"
+              data-selection-tool="multi-select"
+              type="button"
+              aria-pressed="false"
+            >Multi-select</button>
+          </div>
+          <label class="workbench-blur-toggle">
+            <input id="workbench-blur-unselected" type="checkbox">
+            Blur unselected placements
+          </label>
+          <label class="workbench-selection-setting">
+            Selection padding (px)
+            <input
+              data-selection-padding
+              type="number"
+              min="0"
+              step="any"
+              value="0"
+              aria-describedby="screen-canvas-selection-padding-error"
+            >
+            <p id="screen-canvas-selection-padding-error" aria-live="polite"></p>
+          </label>
+          <label class="workbench-selection-setting">
+            Selection border width (px)
+            <input
+              data-selection-border-width
+              type="number"
+              min="0"
+              step="any"
+              value="2"
+              aria-describedby="screen-canvas-selection-border-width-error"
+            >
+            <p id="screen-canvas-selection-border-width-error" aria-live="polite"></p>
+          </label>
+          <h3>Canvas navigation</h3>
+          <div class="workbench-tool-group" role="group" aria-label="Canvas navigation">
+            <button
+              class="workbench-tool-button"
+              data-pan-tool
+              id="workbench-pan-tool"
+              type="button"
+              aria-pressed="false"
+            >Pan</button>
+            <button
+              class="workbench-tool-button"
+              id="screen-canvas-fit-all"
+              type="button"
+              aria-label="Fit all visible placements"
+              title="Fit all visible placements"
+              disabled
+            >Fit All</button>
+            <button
+              class="workbench-tool-button"
+              id="screen-canvas-fit-selection"
+              type="button"
+              aria-label="Fit selected placements"
+              title="Fit selected placements"
+              disabled
+            >Fit Selection</button>
+            <button
+              class="workbench-tool-button"
+              id="screen-canvas-center-selection"
+              type="button"
+              aria-label="Center selected placements"
+              title="Center selected placements"
+              disabled
+            >Center Selection</button>
+          </div>
+          <div class="workbench-fit-zoom-bounds" role="group" aria-label="Fit zoom boundaries">
+            <label for="screen-canvas-fit-min-zoom">
+              Minimum fit zoom (%)
+              <input
+                id="screen-canvas-fit-min-zoom"
+                type="number"
+                min="25"
+                max="200"
+                step="1"
+                value="25"
+              >
+            </label>
+            <label for="screen-canvas-fit-max-zoom">
+              Maximum fit zoom (%)
+              <input
+                id="screen-canvas-fit-max-zoom"
+                type="number"
+                min="25"
+                max="200"
+                step="1"
+                value="125"
+              >
+            </label>
+            <p id="screen-canvas-fit-zoom-error" aria-live="polite"></p>
+          </div>
+          <h3>Placement actions</h3>
+          <div class="workbench-tool-group" role="group" aria-label="Placement actions">
+            <button
+              class="workbench-tool-button"
+              data-canvas-action="move"
+              type="button"
+              aria-pressed="true"
+            >Move</button>
+            <button
+              class="workbench-tool-button"
+              data-canvas-action="rotate"
+              type="button"
+              aria-pressed="true"
+            >Rotate</button>
+          </div>
+          <h3>Drag placement</h3>
+          <div class="workbench-placement-size">
+            <label for="workbench-placement-x-size">
+              X size (px)
+              <input id="workbench-placement-x-size" type="number" min="1" step="1" value="150">
+            </label>
+            <label for="workbench-placement-y-size">
+              Y size (px)
+              <input id="workbench-placement-y-size" type="number" min="1" step="1" value="52">
+            </label>
+          </div>
+          <button
+            id="workbench-placement-source"
+            class="workbench-placement-source"
+            type="button"
+            aria-label="Drag Button material into the canvas"
+            title="Drag to add a Button placement"
+          >Drag</button>
+          <p id="workbench-placement-size-error" aria-live="polite"></p>
+          <h3>Resize mode</h3>
+          <div class="workbench-tool-group" role="group" aria-label="Canvas resize mode">
+            <button
+              class="workbench-tool-button screen-scale-type-button"
+              data-scale-type="xy"
+              type="button"
+              aria-pressed="true"
+            >X/Y scale</button>
+            <button
+              class="workbench-tool-button screen-scale-type-button"
+              data-scale-type="transform"
+              type="button"
+              aria-pressed="false"
+            >Transform scale</button>
+            <button
+              class="workbench-tool-button screen-scale-type-button"
+              data-scale-type="positive"
+              type="button"
+              aria-label="Positive-only Material scale"
+              title="Scale Materials from their top-left origin without mirroring"
+              aria-pressed="false"
+            >Positive scale</button>
+          </div>
+          <div class="workbench-tool-group workbench-view-tools" role="group" aria-label="Canvas view">
+            <button
+              class="workbench-tool-button"
+              id="screen-canvas-zoom-out"
+              type="button"
+              aria-label="Zoom out"
+              title="Zoom out"
+            >−</button>
+            <button
+              class="workbench-tool-button workbench-zoom-value"
+              id="screen-canvas-zoom-reset"
+              type="button"
+              aria-label="Reset canvas view to 100%"
+              title="Reset view"
+            >100%</button>
+            <button
+              class="workbench-tool-button"
+              id="screen-canvas-zoom-in"
+              type="button"
+              aria-label="Zoom in"
+              title="Zoom in"
+            >+</button>
+            <button
+              class="workbench-tool-button"
+              id="screen-canvas-grid-toggle"
+              type="button"
+              aria-label="Screen grid"
+              aria-controls="screen-preview"
+              aria-pressed="true"
+              title="Hide Screen grid"
+            >Grid</button>
+          </div>
+        </section>
+        <section class="workbench-layer-controls" aria-labelledby="workbench-layers-heading">
+          <h2 id="workbench-layers-heading">Layers</h2>
+          <p>Toggle visibility, change order, and assign top-level placements to a layer.</p>
+          <ul id="workbench-layer-list" class="workbench-layer-list"></ul>
+          <label class="workbench-layer-field" for="workbench-layer-name">
+            Selected layer name
+            <input id="workbench-layer-name" type="text">
+          </label>
+          <div class="workbench-layer-actions">
+            <button id="add-layer" type="button">Add layer</button>
+            <button id="rename-layer" type="button">Rename</button>
+            <button id="move-layer-up" type="button">Move up</button>
+            <button id="move-layer-down" type="button">Move down</button>
+            <button id="delete-layer" type="button">Delete layer</button>
+          </div>
+          <button id="assign-selected-placement-layer" class="workbench-layer-assign" type="button">
+            Assign selected placement to layer
+          </button>
+          <h3 id="workbench-placements-heading">Placements</h3>
+          <p>Ctrl-click sibling placements to group them. Expand a group to inspect its contents.</p>
+          <ul
+            id="workbench-placement-list"
+            class="workbench-placement-list"
+            aria-labelledby="workbench-placements-heading"
+          ></ul>
+          <div class="workbench-layer-actions">
+            <button id="group-selected-placements" type="button">Group selected</button>
+            <button id="ungroup-selected-placement" type="button">Ungroup selected</button>
+          </div>
+        </section>
+      </aside>
+      <section id="main" class="canvas screen-editing screen-workbench-canvas" aria-label="Screen canvas">
+        <div class="screen-canvas-viewport" id="screen-canvas-viewport">
+          <div class="screen-ruler-corner" aria-hidden="true">px</div>
+          <canvas
+            class="screen-ruler screen-ruler-x"
+            id="screen-ruler-x"
+            role="img"
+            aria-label="Canvas X ruler in pixels"
+          ></canvas>
+          <canvas
+            class="screen-ruler screen-ruler-y"
+            id="screen-ruler-y"
+            role="img"
+            aria-label="Canvas Y ruler in pixels"
+          ></canvas>
+          <div id="screen-preview" class="screen-preview">
+            <div id="screen-stage" class="screen-workbench-stage form-content" aria-label="Screen canvas stage"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/browser/ScreenCanvasWorkbench.mjs"></script>
+  </body>
+</html>

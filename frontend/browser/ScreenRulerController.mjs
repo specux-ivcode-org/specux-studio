@@ -36,13 +36,18 @@ export function getRulerTicks(start, end, scale) {
 export class ScreenRulerController {
 
   /** Stores the injected collaborators and initializes the instance state. */
-  constructor({ documentObject, windowObject }) {
+  constructor({
+    documentObject,
+    windowObject,
+    contentSelector = ":scope > .form-content"
+  }) {
     this.document = documentObject;
     this.window = windowObject;
     this.frame = documentObject.getElementById("screen-canvas-viewport");
     this.preview = documentObject.getElementById("screen-preview");
     this.horizontalRuler = documentObject.getElementById("screen-ruler-x");
     this.verticalRuler = documentObject.getElementById("screen-ruler-y");
+    this.contentSelector = contentSelector;
     this.renderQueued = false;
     this.resizeObserver = null;
     this.mutationObserver = null;
@@ -95,7 +100,7 @@ export class ScreenRulerController {
   /** Returns the ruler geometry. */
   getRulerGeometry() {
     if (!this.isRulerPreviewVisible()) return;
-    const content = this.preview.querySelector(":scope > .form-content");
+    const content = this.preview.querySelector(this.contentSelector);
     if (!content) return;
 
     const previewRect = this.preview.getBoundingClientRect();

@@ -579,67 +579,80 @@ materials:
       height: 24
     rotation: 0
     layer: base
-  - id: metric-income-card
-    layer: base
-    src: materials/surface.stml
-    attributes:
-      background: var(--theme-surface)
-      border: 1px solid var(--theme-border)
-      border-radius: 12
-      shadow: var(--theme-card-shadow)
+  - id: group
+    type: group
     position:
-      x: 484
+      x: 491
       y: 250
     size:
-      width: 272
+      width: 265
       height: 126
     rotation: 0
-  - id: metric-income-label
+    scale: 1
+    children:
+      - id: metric-income-card
+        src: materials/surface.stml
+        attributes:
+          background: var(--theme-surface)
+          border: 1px solid var(--theme-border)
+          border-radius: 12
+          shadow: var(--theme-card-shadow)
+        position:
+          x: 0
+          y: 0
+        size:
+          width: 265
+          height: 126
+        rotation: 0
+      - id: metric-income-label
+        src: materials/label.stml
+        attributes:
+          text: MONTHLY INCOME
+          color: var(--theme-muted)
+          font-size: 9
+          font-weight: 750
+          letter-spacing: .7px
+        position:
+          x: 16.563
+          y: 13
+        size:
+          width: 231.875
+          height: 24
+        rotation: 0
+      - id: metric-income-value
+        src: materials/label.stml
+        attributes:
+          text: $8,420.00
+          color: var(--theme-ink)
+          font-size: 21
+          font-weight: 750
+        position:
+          x: 16.563
+          y: 36
+        size:
+          width: 231.875
+          height: 34
+        rotation: 0
+      - id: metric-income-change
+        src: materials/label.stml
+        attributes:
+          text: + 4.6% from last month
+          color: var(--theme-success)
+          font-size: 10
+          font-weight: 650
+        position:
+          x: 16.563
+          y: 77
+        size:
+          width: 231.875
+          height: 24
+        rotation: 0
     layer: base
-    src: materials/label.stml
-    attributes:
-      text: MONTHLY INCOME
-      color: var(--theme-muted)
-      font-size: 9
-      font-weight: 750
-      letter-spacing: .7px
-    position:
-      x: 501
-      y: 263
-    size:
-      width: 238
-      height: 24
-    rotation: 0
-  - id: metric-income-value
-    layer: base
-    src: materials/label.stml
-    attributes:
-      text: $8,420.00
-      color: var(--theme-ink)
-      font-size: 21
-      font-weight: 750
-    position:
-      x: 501
-      y: 286
-    size:
-      width: 238
-      height: 34
-    rotation: 0
-  - id: metric-income-change
-    layer: base
-    src: materials/label.stml
-    attributes:
-      text: + 4.6% from last month
-      color: var(--theme-success)
-      font-size: 10
-      font-weight: 650
-    position:
-      x: 501
-      y: 327
-    size:
-      width: 238
-      height: 24
-    rotation: 0
+    affine:
+      a: 1
+      b: 0
+      c: 0
+      d: 1
   - id: metric-spending-card
     layer: base
     src: materials/surface.stml

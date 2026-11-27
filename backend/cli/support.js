@@ -12,6 +12,7 @@ const VALUE_OPTIONS = new Map([
   ["--port", { key: "port", parse: parsePort }],
   ["--format", { key: "format", parse: parseFormat }],
   ["--project", { key: "project", parse: (value) => value }],
+  ["--workbench", { key: "workbench", parse: (value) => value }],
   ["--screen", { key: "screen", parse: (value) => value }],
   ["--output", { key: "output", parse: (value) => value }],
   ["--state", { key: "state", parse: (value) => value }]
@@ -32,7 +33,7 @@ function usage() {
     "SpecUX CLI",
     "",
     "Usage:",
-    "  specux server start [--port <port>] [--project <directory>]",
+    "  specux server start [--port <port>] [--project <directory>] [--workbench <screen|workflow>]",
     "  specux server status [--port <port>]",
     "  specux server state [--port <port>]",
     "  specux server screenshot --output <file> [--port <port>]",

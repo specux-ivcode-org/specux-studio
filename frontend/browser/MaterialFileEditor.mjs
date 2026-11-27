@@ -1,4 +1,5 @@
 import { getMaterialDefaultSize } from "./MaterialDefaults.mjs";
+import { applyScreenCanvasViewMode } from "./ScreenCanvasViewModes.mjs";
 
 const MIN_PREVIEW_SIZE = 24;
 const PREVIEW_RESIZE_DIRECTIONS = ["e", "s", "se"];
@@ -69,7 +70,7 @@ export class MaterialFileEditor {
     services.discardUneditedActiveSpecDraft();
     state.activeProjectFilePath = filePath;
     state.activeMaterialFilePath = filePath;
-    state.viewingMaterialFile = true;
+    applyScreenCanvasViewMode(state, "material");
     state.viewingTheme = false;
     state.viewingProject = false;
     state.viewingSpec = false;

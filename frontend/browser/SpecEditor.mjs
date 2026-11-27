@@ -64,10 +64,12 @@ export class SpecEditor {
     this.previewReferenceIndex = 0;
     this.previewQueue = Promise.resolve();
     this.previewVersion = 0;
-    const sourceEditor = services.byId("spec-source");
-    const sourceContainer = services.byId("spec-source-container");
-    const sourceHighlight = services.byId("spec-source-highlight");
-    if (sourceEditor && sourceContainer && sourceHighlight) {
+    this.sourceEditor = services.byId("spec-source");
+    this.sourceContainer = services.byId("spec-source-container");
+    this.sourceHighlight = services.byId("spec-source-highlight");
+    const sourceEditor = this.sourceEditor;
+    const sourceHighlight = this.sourceHighlight;
+    if (sourceEditor && this.sourceContainer && sourceHighlight) {
       sourceEditor.addEventListener("scroll", () => {
         if (sourceHighlight.scrollTop !== sourceEditor.scrollTop) {
           sourceHighlight.scrollTop = sourceEditor.scrollTop;
@@ -120,6 +122,11 @@ export class SpecEditor {
     workflowContext = null
   ) {
     const { state, services } = this;
+    const sourceContainer =
+      services.byId("spec-source-container") || this.sourceContainer;
+    if (sourceContainer) {
+      services.byId("spec-editor-panel").append(sourceContainer);
+    }
     services.hidePreviewStateControls();
     services.validation.validateSpecPath(filePath);
     const context = this.getSpecRenderContext(filePath, instancePath, owner, workflowContext);
@@ -183,7 +190,10 @@ export class SpecEditor {
       );
     });
     header.append(heading, closeButton);
-    editor.append(header, services.byId("spec-source-container"));
+    editor.append(
+      header,
+      services.byId("spec-source-container") || this.sourceContainer
+    );
     preview.replaceChildren(editor);
     preview.classList.add("workflow-node-spec-main-active");
     services.byId("main").classList.add("workflow-node-spec-main-active");

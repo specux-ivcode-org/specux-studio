@@ -10,7 +10,7 @@ const {
 
 const PORT_ONLY_FLAGS = new Set(["--port"]);
 const COMMAND_FLAGS = new Map([
-  ["start", new Set(["--port", "--project"])],
+  ["start", new Set(["--port", "--project", "--workbench"])],
   ["annotations", new Set(["--port", "--screen"])],
   ["screenshot", new Set(["--port", "--output"])]
 ]);
@@ -18,6 +18,13 @@ const COMMAND_FLAGS = new Map([
 /** Starts the editor server for the selected project and registers Ctrl+C shutdown. */
 async function startServer(options) {
   // Resolve the project and port before opening the local editor server.
+  const workbenchPages = new Map([
+    ["screen", "/screen-canvas-workbench.html"],
+    ["workflow", "/workflow-canvas-workbench.html"]
+  ]);
+  if (options.workbench && !workbenchPages.has(options.workbench)) {
+    throw new Error('Unsupported workbench. Use "--workbench screen" or "--workbench workflow".');
+  }
   const projectRoot = await locateProjectRoot(process.cwd(), options.project);
   const port = resolveServerPort(options);
   const server = createServer({ rootDirectory: frontendRoot, projectRoot });
@@ -30,7 +37,8 @@ async function startServer(options) {
 
   // Report the selected port and shut down cleanly on Ctrl+C.
   const address = server.address();
-  console.log(`SpecUX editor available at http://127.0.0.1:${address.port}/`);
+  const entryPath = workbenchPages.get(options.workbench) || "/";
+  console.log(`SpecUX editor available at http://127.0.0.1:${address.port}${entryPath}`);
   console.log("Press Ctrl+C to stop the server.");
 
   // Close active connections before shutting down on Ctrl+C.

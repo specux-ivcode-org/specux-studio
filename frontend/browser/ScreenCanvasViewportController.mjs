@@ -6,7 +6,9 @@ const CANVAS_GRID_TOGGLE_IDS = ["screen-canvas-grid-toggle", "spec-canvas-grid-t
 
 const MINIMUM_ZOOM = 0.25;
 const MAXIMUM_ZOOM = 2;
+const DEFAULT_FIT_MAXIMUM_ZOOM = 1.25;
 const ZOOM_STEP = 0.1;
+const PAN_START_THRESHOLD = 3;
 
 /** Returns the pan offset that keeps a viewport point fixed while zooming. */
 export function getZoomAnchoredPan(pan, oldZoom, newZoom, anchor) {
@@ -20,26 +22,36 @@ export function getZoomAnchoredPan(pan, oldZoom, newZoom, anchor) {
 /** Provides CAD-style pan and zoom controls for the Screen canvas viewport. */
 export class ScreenCanvasViewportController {
   /** Stores browser collaborators and initializes the camera at the origin. */
-  constructor({ documentObject, windowObject, renderRulers, isRenderOnly = false }) {
+  constructor({
+    documentObject,
+    windowObject,
+    renderRulers,
+    onPanModifierChange,
+    isRenderOnly = false
+  }) {
     this.document = documentObject;
     this.window = windowObject;
     this.renderRulers = renderRulers;
+    this.onPanModifierChange = onPanModifierChange;
     this.isRenderOnly = isRenderOnly;
     this.preview = documentObject.getElementById("screen-preview");
     this.main = documentObject.getElementById("main");
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
     this.spacePressed = false;
+    this.selectionSuspendedForPanModifier = false;
+    this.panToolActive = false;
     this.activePointer = null;
+    this.pendingPanPointer = null;
     this.centerAnimationTimer = null;
     this.centerAnimationFrame = null;
   }
 
-  /** Binds pointer, keyboard, wheel, and toolbar interactions for the canvas camera. */
+  /** Binds pointer, wheel, and toolbar interactions for the canvas camera. */
   bind() {
     if (this.isRenderOnly || !this.preview) return;
 
-    // Let users pan with the middle button, Space+left-drag, or left-drag on empty canvas.
+    // Let users pan with the middle button, the selected Pan mode, or Space+left-drag.
     this.preview.addEventListener("pointerdown", (event) => this.startPan(event), true);
     this.document.addEventListener("pointermove", (event) => this.movePan(event), true);
     this.document.addEventListener("pointerup", (event) => this.endPan(event), true);
@@ -50,13 +62,7 @@ export class ScreenCanvasViewportController {
     // Zoom around the pointer so the location under the cursor stays fixed.
     this.preview.addEventListener("wheel", (event) => this.handleWheel(event), { passive: false });
 
-    // Track Space as a pan modifier without taking keyboard focus from editor controls.
-    this.document.addEventListener("keydown", (event) => this.handleKeyDown(event), true);
-    this.document.addEventListener("keyup", (event) => this.handleKeyUp(event), true);
-    this.window.addEventListener("blur", () => {
-      this.clearPanModifier();
-      this.clearActivePan();
-    });
+    this.window.addEventListener("blur", () => this.clearActivePan());
 
     // Keep toolbar zoom controls synchronized with camera changes.
     this.bindZoomControls();
@@ -93,6 +99,17 @@ export class ScreenCanvasViewportController {
     this.updateGridToggleControls(gridToggles);
   }
 
+  /** Enables or disables explicit left-drag panning from the canvas tools. */
+  setPanToolActive(isActive) {
+    this.panToolActive = Boolean(isActive);
+    this.updatePanReadyClass();
+  }
+
+  /** Keeps the grab cursor active while either Space or the Pan tool is selected. */
+  updatePanReadyClass() {
+    this.preview?.classList.toggle("pan-ready", this.spacePressed || this.panToolActive);
+  }
+
   /** Toggles the Screen grid and synchronizes every available grid control. */
   toggleGrid() {
     const isVisible = this.main.classList.toggle("screen-grid-visible");
@@ -112,42 +129,78 @@ export class ScreenCanvasViewportController {
 
   /** Starts a pan gesture for supported buttons without intercepting placement interactions. */
   startPan(event) {
-    if (!this.isViewportActive() || this.isSelectionModeActive()) return;
-    const usesMiddleButton = event.button === 1;
-    if (!usesMiddleButton && !this.usesLeftButtonPan(event)) return;
+    if (!this.isViewportActive() || this.isAnnotationModeActive()) return;
+    if (!this.isSupportedPanGesture(event) || !this.canStartPanFromTarget(event)) return;
 
-    this.cancelCenterAnimation();
-    event.preventDefault();
-    event.stopPropagation();
-    this.activePointer = {
+    const pointer = {
       id: event.pointerId,
       pointerType: event.pointerType || "mouse",
       button: event.button,
       x: event.clientX,
       y: event.clientY
     };
+    if (event.button !== 1 && this.shouldDeferLeftPan()) {
+      this.pendingPanPointer = pointer;
+      return;
+    }
+
+    this.beginPan(event, pointer);
+  }
+
+  /** Checks whether the pointer button and current tools permit panning. */
+  isSupportedPanGesture(event) {
+    return event.button === 1 || this.usesLeftButtonPan(event);
+  }
+
+  /** Keeps left-drag panning from stealing marquee or placement-control gestures. */
+  canStartPanFromTarget(event) {
+    return event.button === 1 ||
+      (!this.isMarqueeModeActive() && !event.target?.closest?.(".material-control"));
+  }
+
+  /** Begins panning after a deferred left drag crosses its movement threshold. */
+  beginPan(event, pointer) {
+    this.cancelCenterAnimation();
+    event.preventDefault();
+    event.stopPropagation();
+    this.activePointer = pointer;
     this.preview.classList.add("is-panning");
     this.document.body?.classList.add("screen-canvas-panning");
   }
 
-  /** Allows left-button panning in read-only views or on empty Screen canvas. */
+  /** Keeps selection clicks intact while allowing a real Screen drag to pan. */
+  shouldDeferLeftPan() {
+    return this.isScreenEditorActive() && !this.isMarqueeModeActive();
+  }
+
+  /** Checks whether the Screen selection controller owns the active canvas mode. */
+  isScreenEditorActive() {
+    return this.main?.classList.contains("screen-editing") &&
+      !this.main.classList.contains("workflow-editing") &&
+      !this.main.classList.contains("spec-editing");
+  }
+
+  /** Allows left-button panning only for the Pan tool or explicit pan contexts. */
   usesLeftButtonPan(event) {
     if (event.button !== 0) return false;
     if (this.spacePressed ||
+        this.panToolActive ||
         this.main?.classList.contains("workflow-editing") ||
         this.main?.classList.contains("spec-editing")) return true;
-    return !this.isPlacementTarget(event);
-  }
-
-  /** Checks whether the pointer started inside a Screen placement. */
-  isPlacementTarget(event) {
-    const path = event.composedPath?.() || [];
-    if (path.some((node) => node?.classList?.contains("material-frame"))) return true;
-    return Boolean(event.target?.closest?.(".material-frame"));
+    return false;
   }
 
   /** Moves the viewport by the pointer delta without changing Screen coordinates. */
   movePan(event) {
+    const pending = this.pendingPanPointer;
+    if (pending?.id === event.pointerId) {
+      const movedX = event.clientX - pending.x;
+      const movedY = event.clientY - pending.y;
+      if (Math.abs(movedX) < PAN_START_THRESHOLD &&
+          Math.abs(movedY) < PAN_START_THRESHOLD) return;
+      this.pendingPanPointer = null;
+      this.beginPan(event, pending);
+    }
     if (!this.activePointer || this.activePointer.id !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
@@ -167,6 +220,10 @@ export class ScreenCanvasViewportController {
 
   /** Ends the active pan gesture. */
   endPan(event) {
+    if (this.pendingPanPointer?.id === event.pointerId) {
+      this.pendingPanPointer = null;
+      return;
+    }
     if (!this.activePointer || this.activePointer.id !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
@@ -175,12 +232,21 @@ export class ScreenCanvasViewportController {
 
   /** Keeps mouse panning active if the browser cancels its pointer stream mid-drag. */
   handlePointerCancel(event) {
+    if (this.pendingPanPointer?.id === event.pointerId) {
+      this.pendingPanPointer = null;
+      return;
+    }
     if (!this.activePointer || this.activePointer.id !== event.pointerId) return;
     if (this.activePointer.pointerType !== "mouse") this.endPan(event);
   }
 
   /** Ends a mouse pan on release, including after a browser pointer cancellation. */
   endMousePan(event) {
+    if (this.pendingPanPointer?.pointerType === "mouse" &&
+        this.pendingPanPointer.button === event.button) {
+      this.pendingPanPointer = null;
+      return;
+    }
     if (!this.activePointer || this.activePointer.pointerType !== "mouse" ||
         this.activePointer.button !== event.button) return;
     event.preventDefault();
@@ -190,6 +256,7 @@ export class ScreenCanvasViewportController {
 
   /** Clears active pan state when the browser window loses focus. */
   clearActivePan() {
+    this.pendingPanPointer = null;
     if (!this.activePointer) return;
     this.activePointer = null;
     this.preview?.classList.remove("is-panning");
@@ -205,8 +272,17 @@ export class ScreenCanvasViewportController {
 
   /** Leaves annotation and marquee tools in control of their pointer interactions. */
   isSelectionModeActive() {
-    return this.preview.classList.contains("annotation-mode") ||
-      this.preview.classList.contains("marquee-selection-mode");
+    return this.isAnnotationModeActive() || this.isMarqueeModeActive();
+  }
+
+  /** Checks whether annotations currently own all preview interactions. */
+  isAnnotationModeActive() {
+    return this.preview.classList.contains("annotation-mode");
+  }
+
+  /** Checks whether the marquee type currently owns left-drag interactions. */
+  isMarqueeModeActive() {
+    return this.preview.classList.contains("marquee-selection-mode");
   }
 
   /** Centers a target, placing oversized targets at the top center. */
@@ -232,8 +308,66 @@ export class ScreenCanvasViewportController {
     this.centerOnBounds(bounds);
   }
 
+  /** Returns the visible placement frames currently rendered by the Screen canvas. */
+  getVisiblePlacementTargets() {
+    return this.preview
+      ? [...this.preview.querySelectorAll(".material-frame")]
+      : [];
+  }
+
+  /** Returns the rendered frames for placements in the current canvas selection. */
+  getSelectedPlacementTargets() {
+    if (!this.preview) return [];
+    const targets = new Set();
+    for (const host of this.preview.querySelectorAll(".material-instance.selected")) {
+      const frame = host.closest(".material-frame");
+      if (!frame) continue;
+      targets.add(frame);
+      for (const descendant of frame.querySelectorAll(".material-frame")) {
+        targets.add(descendant);
+      }
+    }
+    return [...targets];
+  }
+
+  /** Fits every visible placement without including the Screen artboard. */
+  fitAll({
+    minZoom = MINIMUM_ZOOM,
+    maxZoom = DEFAULT_FIT_MAXIMUM_ZOOM
+  } = {}) {
+    this.validateFitZoomBounds(minZoom, maxZoom);
+    const targets = this.getVisiblePlacementTargets();
+    if (!targets.length) return false;
+    this.fitOnTargets(targets, { minZoom, maxZoom });
+    return true;
+  }
+
+  /** Fits the visible bounds of the current selection. */
+  fitSelection({
+    minZoom = MINIMUM_ZOOM,
+    maxZoom = DEFAULT_FIT_MAXIMUM_ZOOM
+  } = {}) {
+    this.validateFitZoomBounds(minZoom, maxZoom);
+    const targets = this.getSelectedPlacementTargets();
+    if (!targets.length) return false;
+    this.fitOnTargets(targets, { minZoom, maxZoom });
+    return true;
+  }
+
+  /** Centers the visible bounds of the current selection without changing zoom. */
+  centerSelection() {
+    const targets = this.getSelectedPlacementTargets();
+    if (!targets.length) return false;
+    this.centerOnTargets(targets);
+    return true;
+  }
+
   /** Zooms and centers the combined bounds of several canvas targets. */
-  fitOnTargets(targets, { padding = 24, maxZoom = MAXIMUM_ZOOM } = {}) {
+  fitOnTargets(
+    targets,
+    { padding = 24, minZoom = MINIMUM_ZOOM, maxZoom = MAXIMUM_ZOOM } = {}
+  ) {
+    this.validateFitZoomBounds(minZoom, maxZoom);
     if (!targets.length || !this.preview?.clientWidth || !this.preview?.clientHeight) return;
     const bounds = this.getCombinedBounds(
       targets.map((target) => target.getBoundingClientRect())
@@ -243,8 +377,12 @@ export class ScreenCanvasViewportController {
     const availableHeight = Math.max(1, this.preview.clientHeight - padding * 2);
     const widthScale = bounds.width ? availableWidth / bounds.width : Infinity;
     const heightScale = bounds.height ? availableHeight / bounds.height : Infinity;
-    const nextZoom = this.clampZoom(
-      Math.min(maxZoom, this.zoom * Math.min(widthScale, heightScale))
+    const nextZoom = Math.max(
+      minZoom,
+      Math.min(
+        maxZoom,
+        this.clampZoom(this.zoom * Math.min(widthScale, heightScale))
+      )
     );
     const viewport = this.preview.getBoundingClientRect();
     const left = viewport.left + this.preview.clientLeft;
@@ -266,6 +404,16 @@ export class ScreenCanvasViewportController {
       : this.preview.clientHeight / 2 - canvasCenterY * nextZoom;
     this.applyCamera();
     this.updateZoomControls();
+  }
+
+  /** Rejects fit limits that exceed the supported camera range or are inverted. */
+  validateFitZoomBounds(minZoom, maxZoom) {
+    if (!Number.isFinite(minZoom) || !Number.isFinite(maxZoom) ||
+        minZoom < MINIMUM_ZOOM || maxZoom > MAXIMUM_ZOOM || minZoom > maxZoom) {
+      throw new RangeError(
+        `Fit zoom bounds must satisfy ${MINIMUM_ZOOM} <= minZoom <= maxZoom <= ${MAXIMUM_ZOOM}.`
+      );
+    }
   }
 
   /** Combines viewport rectangles into one rectangle. */
@@ -372,33 +520,30 @@ export class ScreenCanvasViewportController {
     this.setZoom(nextZoom, anchor);
   }
 
-  /** Tracks the Space pan modifier and updates the viewport cursor. */
-  handleKeyDown(event) {
-    if (event.code !== "Space" || this.isInteractiveTarget(event.target) ||
-        !this.isViewportActive() || this.isSelectionModeActive()) return;
-    event.preventDefault();
+  /** Lets the host activate or release the Space-pan behavior without binding keys here. */
+  setPanModifierActive(isActive) {
+    if (!isActive) {
+      this.clearPanModifier();
+      return false;
+    }
+    if (this.spacePressed) return true;
+    if (!this.isViewportActive() || this.isAnnotationModeActive()) return false;
     this.spacePressed = true;
-    this.preview.classList.add("pan-ready");
-  }
-
-  /** Releases the Space pan modifier after the key is released. */
-  handleKeyUp(event) {
-    if (event.code !== "Space") return;
-    if (this.spacePressed) event.preventDefault();
-    this.clearPanModifier();
+    this.selectionSuspendedForPanModifier = this.isScreenEditorActive();
+    if (this.selectionSuspendedForPanModifier) this.onPanModifierChange?.(true);
+    this.updatePanReadyClass();
+    return true;
   }
 
   /** Clears a stuck Space pan modifier after focus leaves the browser window. */
   clearPanModifier() {
+    const wasPressed = this.spacePressed;
     this.spacePressed = false;
-    this.preview?.classList.remove("pan-ready");
-  }
-
-  /** Reports whether a focused control owns the Space key for editing or activation. */
-  isInteractiveTarget(target) {
-    return target?.isContentEditable ||
-      ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(target?.tagName) ||
-      target?.getAttribute?.("role") === "button";
+    if (wasPressed && this.selectionSuspendedForPanModifier) {
+      this.onPanModifierChange?.(false);
+    }
+    this.selectionSuspendedForPanModifier = false;
+    this.updatePanReadyClass();
   }
 
   /** Clamps and applies a zoom value, optionally anchored at a viewport point. */

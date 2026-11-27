@@ -154,14 +154,15 @@ test("clicking empty Screen canvas space clears placement selection", async () =
   assert.deepEqual(selected, [[]]);
 });
 
-/** Scale mode updates the active toolbar control without permanently replacing the selected tool. */
-test("scale mode is temporary and updates the active toolbar control", async () => {
+/** X/Y and transform modes can both be toggled into the no-resize state. */
+test("scale mode toggles off and updates the active toolbar control", async () => {
   const { ScreenSelectionController } =
     await import("../frontend/browser/ScreenSelectionController.mjs");
-  const buttons = ["xy", "transform"].map((scaleType) => ({
+  const buttons = ["xy", "transform", "positive"].map((scaleType) => ({
     dataset: { scaleType },
     setAttribute(name, value) { this[name] = value; }
   }));
+  const scaleChanges = [];
   const controller = new ScreenSelectionController({
     state: {},
     services: {
@@ -169,7 +170,8 @@ test("scale mode is temporary and updates the active toolbar control", async () 
         querySelectorAll(selector) {
           return selector === "[data-scale-type]" ? buttons : [];
         }
-      }
+      },
+      setScaleType: (scaleType) => scaleChanges.push(scaleType)
     }
   });
   controller.screenId = "home";
@@ -178,7 +180,243 @@ test("scale mode is temporary and updates the active toolbar control", async () 
   assert.equal(controller.scaleType, "transform");
   assert.equal(buttons[0]["aria-pressed"], "false");
   assert.equal(buttons[1]["aria-pressed"], "true");
-  assert.equal(controller.state.scaleType, undefined);
+  controller.selectScaleType("transform", true);
+  assert.equal(controller.scaleType, null);
+  assert.equal(buttons[0]["aria-pressed"], "false");
+  assert.equal(buttons[1]["aria-pressed"], "false");
+  controller.selectScaleType("positive");
+  assert.equal(controller.scaleType, "positive");
+  assert.equal(buttons[2]["aria-pressed"], "true");
+  controller.selectScaleType("positive", true);
+  assert.equal(controller.scaleType, null);
+  assert.equal(buttons[2]["aria-pressed"], "false");
+  assert.deepEqual(scaleChanges, ["transform", null, "positive", null]);
+});
+
+/** Move and Rotate toggle independently without changing selection or resize modes. */
+test("placement action toggles preserve Select and update their toolbar state", async () => {
+  const { ScreenSelectionController } =
+    await import("../frontend/browser/ScreenSelectionController.mjs");
+  const buttons = ["move", "rotate"].map((canvasAction) => ({
+    dataset: { canvasAction },
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const previewClasses = new Map();
+  const moveChanges = [];
+  const rotationChanges = [];
+  const controller = new ScreenSelectionController({
+    state: {},
+    services: {
+      document: {
+        querySelectorAll(selector) {
+          return selector === "[data-canvas-action]" ? buttons : [];
+        }
+      },
+      byId: () => ({
+        classList: {
+          toggle(name, enabled) { previewClasses.set(name, enabled); }
+        }
+      }),
+      setMoveEnabled: (enabled) => moveChanges.push(enabled),
+      setRotationEnabled: (enabled) => rotationChanges.push(enabled)
+    }
+  });
+  controller.screenId = "home";
+  controller.updateControls();
+
+  assert.deepEqual(buttons.map((button) => button["aria-pressed"]), ["true", "true"]);
+  controller.toggleCanvasAction("move");
+  assert.equal(controller.tool, "select");
+  assert.equal(controller.scaleType, "xy");
+  assert.deepEqual(buttons.map((button) => button["aria-pressed"]), ["false", "true"]);
+  assert.deepEqual(moveChanges, [false]);
+
+  controller.toggleCanvasAction("rotate");
+  assert.deepEqual(buttons.map((button) => button["aria-pressed"]), ["false", "false"]);
+  assert.equal(previewClasses.get("rotation-disabled"), true);
+  assert.deepEqual(rotationChanges, [false]);
+});
+
+/** Selection appearance settings accept non-negative pixel values and reject invalid input. */
+test("selection padding and border width update shared state and reject invalid values", async () => {
+  const { ScreenSelectionController } =
+    await import("../frontend/browser/ScreenSelectionController.mjs");
+  const paddingInput = {
+    value: "0",
+    listeners: new Map(),
+    addEventListener(type, callback) { this.listeners.set(type, callback); },
+    setAttribute(name, value) { this[name] = value; }
+  };
+  const borderWidthInput = {
+    value: "2",
+    listeners: new Map(),
+    addEventListener(type, callback) { this.listeners.set(type, callback); },
+    setAttribute(name, value) { this[name] = value; }
+  };
+  const errors = {
+    "screen-canvas-selection-padding-error": { textContent: "" },
+    "screen-canvas-selection-border-width-error": { textContent: "" }
+  };
+  const changes = { padding: [], borderWidth: [] };
+  const controller = new ScreenSelectionController({
+    state: {},
+    services: {
+      document: {
+        querySelectorAll(selector) {
+          if (selector === "[data-selection-padding]") return [paddingInput];
+          return selector === "[data-selection-border-width]" ? [borderWidthInput] : [];
+        }
+      },
+      byId: (id) => errors[id] || null,
+      setSelectionPadding: (padding) => changes.padding.push(padding),
+      setSelectionBorderWidth: (width) => changes.borderWidth.push(width)
+    }
+  });
+  controller.screenId = "home";
+  controller.bind();
+
+  paddingInput.value = "10";
+  paddingInput.listeners.get("input")();
+  assert.equal(controller.selectionPadding, 10);
+  assert.equal(paddingInput["aria-invalid"], "false");
+  assert.equal(errors["screen-canvas-selection-padding-error"].textContent, "");
+
+  paddingInput.value = "-1";
+  paddingInput.listeners.get("input")();
+  assert.equal(controller.selectionPadding, 10);
+  assert.equal(paddingInput["aria-invalid"], "true");
+  assert.equal(errors["screen-canvas-selection-padding-error"].textContent,
+    "Enter a non-negative number of pixels.");
+
+  paddingInput.value = "0";
+  paddingInput.listeners.get("input")();
+  assert.equal(controller.selectionPadding, 0);
+  assert.deepEqual(changes.padding, [10, 0]);
+
+  borderWidthInput.value = "4";
+  borderWidthInput.listeners.get("input")();
+  assert.equal(controller.selectionBorderWidth, 4);
+  assert.equal(borderWidthInput["aria-invalid"], "false");
+  assert.equal(errors["screen-canvas-selection-border-width-error"].textContent, "");
+
+  borderWidthInput.value = "-1";
+  borderWidthInput.listeners.get("input")();
+  assert.equal(controller.selectionBorderWidth, 4);
+  assert.equal(borderWidthInput["aria-invalid"], "true");
+  assert.equal(errors["screen-canvas-selection-border-width-error"].textContent,
+    "Enter a non-negative number of pixels.");
+
+  borderWidthInput.value = "2";
+  borderWidthInput.listeners.get("input")();
+  assert.equal(controller.selectionBorderWidth, 2);
+  assert.deepEqual(changes.borderWidth, [4, 2]);
+});
+
+/** Pan suspends selection without clearing it and restores the previous type when disabled. */
+test("Pan pauses and restores selection while Space temporarily suspends selection", async () => {
+  const { ScreenSelectionController } =
+    await import("../frontend/browser/ScreenSelectionController.mjs");
+  const selectionButtons = ["select", "marquee"].map((selectionTool) => ({
+    dataset: { selectionTool },
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const panButtons = [{
+    dataset: {},
+    setAttribute(name, value) { this[name] = value; }
+  }];
+  const selected = [];
+  const panStates = [];
+  const selectionStates = [];
+  const preview = {
+    classList: { toggle() {} },
+    querySelector() { return null; }
+  };
+  const controller = new ScreenSelectionController({
+    state: {},
+    services: {
+      document: {
+        querySelectorAll(selector) {
+          if (selector === "[data-selection-tool]") return selectionButtons;
+          if (selector === "[data-pan-tool]") return panButtons;
+          return [];
+        }
+      },
+      byId: () => preview,
+      selectInstances: (paths) => selected.push(paths),
+      setSelectionTool: (tool) => selectionStates.push(tool),
+      setPanToolActive: (active) => panStates.push(active)
+    }
+  });
+  controller.screenId = "home";
+
+  controller.selectTool("select", true);
+  assert.equal(controller.tool, null);
+  assert.equal(selectionButtons[0]["aria-pressed"], "false");
+  controller.selectTool("marquee");
+  controller.selectTool("marquee", true);
+  assert.equal(controller.tool, null);
+  controller.selectTool("select");
+  controller.selectTool("pan");
+  assert.equal(controller.tool, "select");
+  assert.equal(controller.activeSelectionTool, null);
+  assert.equal(controller.isPanActive, true);
+  assert.equal(selectionButtons[0]["aria-pressed"], "true");
+  assert.equal(selectionButtons[1]["aria-pressed"], "false");
+  assert.equal(selectionButtons[0].disabled, true);
+  assert.equal(panButtons[0]["aria-pressed"], "true");
+  const selectionCount = selected.length;
+  controller.selectTool("pan", true);
+  assert.equal(controller.tool, "select");
+  assert.equal(controller.isPanActive, false);
+  assert.equal(controller.activeSelectionTool, "select");
+  assert.equal(selectionButtons[0]["aria-pressed"], "true");
+  assert.equal(selectionButtons[0].disabled, false);
+  assert.equal(panButtons[0]["aria-pressed"], "false");
+  assert.equal(selected.length, selectionCount);
+  controller.selectTool("marquee");
+  controller.setPanModifierActive(true);
+  assert.equal(controller.tool, "marquee");
+  assert.equal(controller.activeSelectionTool, null);
+  assert.equal(controller.isPanActive, true);
+  assert.equal(selected.length, selectionCount);
+  controller.setPanModifierActive(false);
+  assert.equal(controller.tool, "marquee");
+  assert.equal(controller.activeSelectionTool, "marquee");
+  assert.equal(controller.isPanActive, false);
+  assert.equal(selected.length, selectionCount);
+  controller.selectTool("select");
+  assert.equal(selectionButtons[0]["aria-pressed"], "true");
+  assert.equal(selectionButtons[1]["aria-pressed"], "false");
+  assert.deepEqual(
+    panStates,
+    [false, false, false, false, true, false, false, true, false, false]
+  );
+  assert.deepEqual(selectionStates, [
+    null, "marquee", null, "select", null, "select", "marquee", null, "marquee", "select"
+  ]);
+  assert.equal(selected.length, 2);
+});
+
+test("Multi-select is an available selection type", async () => {
+  const { ScreenSelectionController } =
+    await import("../frontend/browser/ScreenSelectionController.mjs");
+  const selectionTools = [];
+  const controller = new ScreenSelectionController({
+    state: {},
+    services: {
+      document: { querySelectorAll: () => [] },
+      byId: () => null,
+      setSelectionTool: (tool) => selectionTools.push(tool)
+    }
+  });
+  controller.screenId = "home";
+
+  controller.selectTool("multi-select");
+
+  assert.equal(controller.activeSelectionTool, "multi-select");
+  assert.equal(controller.selectTool("multi-select", true), undefined);
+  assert.equal(controller.activeSelectionTool, null);
+  assert.deepEqual(selectionTools, ["multi-select", null]);
 });
 
 /** Theme editing disables Screen-only tools and prevents marquee selection on the preview. */
@@ -218,7 +456,11 @@ test("context-menu handling works through the marquee overlay and normal canvas"
     state: {},
     services: {
       document: { elementsFromPoint: () => [hitFrame] },
-      openPlacementContextMenu: (_event, path) => calls.push(path)
+      getContextMenuContext: (event, path, element) => ({
+        event,
+        target: { kind: path ? "placement" : "background", path, element }
+      }),
+      openPlacementContextMenu: (context) => calls.push(context.target.path)
     }
   });
   const event = {
@@ -295,6 +537,70 @@ test("workflow preview disables selection tools and context-menu interactions", 
   assert.equal(controller.drawing, null);
   assert.deepEqual(selected, []);
   assert.deepEqual(contextMenus, []);
+});
+
+/** Tester presets preserve mode flags without disabling the canvas controls. */
+test("view-mode interaction override keeps tester controls available", async () => {
+  const { ScreenSelectionController } =
+    await import("../frontend/browser/ScreenSelectionController.mjs");
+  const selectionButtons = ["select", "marquee"].map((selectionTool) => ({
+    dataset: { selectionTool },
+    disabled: true,
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const panButtons = [{
+    disabled: true,
+    setAttribute(name, value) { this[name] = value; }
+  }];
+  const scaleButtons = ["xy", "transform"].map((scaleType) => ({
+    dataset: { scaleType },
+    disabled: true,
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const actionButtons = ["move", "rotate"].map((action) => ({
+    dataset: { canvasAction: action },
+    disabled: true,
+    setAttribute(name, value) { this[name] = value; }
+  }));
+  const controller = new ScreenSelectionController({
+    state: {
+      isRenderOnly: false,
+      viewingProject: false,
+      viewingSpec: false,
+      viewingTheme: false,
+      viewingMaterialFile: true,
+      viewingWorkflow: false,
+      allowViewModeInteractions: true
+    },
+    services: {
+      byId: () => null,
+      document: {
+        querySelectorAll(selector) {
+          return {
+            "[data-selection-tool]": selectionButtons,
+            "[data-pan-tool]": panButtons,
+            "[data-scale-type]": scaleButtons,
+            "[data-canvas-action]": actionButtons,
+            "[data-selection-padding]": [],
+            "[data-selection-border-width]": []
+          }[selector] || [];
+        }
+      }
+    }
+  });
+  controller.screenId = "demo";
+
+  controller.updateControls();
+  controller.selectTool("marquee");
+  controller.selectScaleType("transform");
+  controller.toggleCanvasAction("move");
+
+  assert.equal(controller.isInteractionDisabled(), false);
+  assert.ok([...selectionButtons, ...panButtons, ...scaleButtons, ...actionButtons]
+    .every((button) => button.disabled === false));
+  assert.equal(controller.tool, "marquee");
+  assert.equal(controller.scaleType, "transform");
+  assert.equal(controller.moveEnabled, false);
 });
 
 /** Double-click shortcuts open the owning placement or Screen spec only in Screen mode. */

@@ -340,6 +340,111 @@ test("serves the editor root and the example project", async () => {
     assert.match(await material.text(), /^---\n/);
     assert.equal(traversal.status, 404);
   });
+
+  test("serves isolated canvas workbenches and their production canvas modules", async () => {
+    const server = createServer({
+      rootDirectory: path.join(__dirname, "..", "frontend"),
+      projectRoot: path.join(__dirname, "..", "specux")
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const paths = [
+        "/screen-canvas-workbench.html",
+        "/workflow-canvas-workbench.html",
+        "/browser/ScreenCanvasWorkbench.mjs",
+        "/browser/ScreenCanvasViewportController.mjs",
+        "/browser/ScreenCanvasSelection.mjs",
+        "/browser/ScreenCanvasFocus.mjs",
+        "/browser/ScreenCanvasPlacementDropController.mjs",
+        "/browser/ScreenSelectionController.mjs",
+        "/browser/ScreenRulerController.mjs",
+        "/browser/WorkflowCanvasWorkbench.mjs",
+        "/browser/ScreenCanvasModel.mjs",
+        "/browser/ScreenCanvasRenderer.mjs",
+        "/browser/WorkflowCanvasModel.mjs",
+        "/examples/canvas-workbench-fixtures.mjs",
+        "/workbench.css"
+      ];
+      const responses = await Promise.all(paths.map((pathname) => fetch(`${baseUrl}${pathname}`)));
+
+      assert.ok(responses.every((response) => response.status === 200));
+      const screenPage = await fetch(`${baseUrl}/screen-canvas-workbench.html`).then((r) => r.text());
+      const workflowPage = await fetch(`${baseUrl}/workflow-canvas-workbench.html`).then((r) => r.text());
+      assert.match(screenPage, /ScreenCanvasWorkbench\.mjs/);
+      assert.match(screenPage, /screen-ruler-x/);
+      assert.match(screenPage, /screen-ruler-y/);
+      assert.match(screenPage, /workbench-layer-list/);
+      assert.match(screenPage, /workbench-placement-list/);
+      assert.match(screenPage, /workbench-blur-unselected/);
+      assert.match(screenPage, /workbench-placement-x-size/);
+      assert.match(screenPage, /workbench-placement-y-size/);
+      assert.match(screenPage, /workbench-placement-source/);
+      assert.match(screenPage, /<h3>Drag placement<\/h3>/);
+      assert.match(screenPage, /class="workbench-placement-source"[\s\S]*?>Drag<\/button>/);
+      assert.doesNotMatch(screenPage, /Drag the Button into the canvas to add a placement\./);
+      assert.ok(screenPage.indexOf("workbench-tools-heading") < screenPage.indexOf("workbench-layers-heading"));
+      for (const controlId of [
+        "workbench-pan-tool",
+        "screen-canvas-zoom-out",
+        "screen-canvas-zoom-reset",
+        "screen-canvas-zoom-in",
+        "screen-canvas-grid-toggle",
+        "add-layer",
+        "rename-layer",
+        "move-layer-up",
+        "move-layer-down",
+        "delete-layer",
+        "assign-selected-placement-layer",
+        "group-selected-placements",
+        "ungroup-selected-placement"
+      ]) {
+        assert.match(screenPage, new RegExp(`id="${controlId}"`));
+      }
+      assert.match(workflowPage, /WorkflowCanvasWorkbench\.mjs/);
+      assert.match(workflowPage, /class="canvas workflow-editing workflow-workbench-canvas workflow-workbench-main"/);
+      const workflowSidebarStart = workflowPage.indexOf('<aside');
+      const workflowSidebarEnd = workflowPage.indexOf('</aside>', workflowSidebarStart);
+      const workflowCanvasStart = workflowPage.indexOf('<section id="workflow-editor-panel"');
+      assert.ok(workflowSidebarStart >= 0 && workflowSidebarEnd > workflowSidebarStart);
+      assert.ok(workflowSidebarEnd < workflowCanvasStart);
+      const workflowSidebar = workflowPage.slice(workflowSidebarStart, workflowSidebarEnd);
+      assert.match(workflowSidebar, /id="workflow-editor-heading"/);
+      assert.doesNotMatch(workflowPage, /class="workflow-editor-heading"/);
+      assert.doesNotMatch(workflowPage, /id="workflow-mode-exit"/);
+      for (const controlId of [
+        "workflow-panel-diagram",
+        "workflow-panel-source",
+        "workflow-move-toggle",
+        "workflow-connect-toggle",
+        "workflow-pan-toggle",
+        "workflow-selection-padding",
+        "workflow-selection-border-width",
+        "workflow-connect-handle-diameter",
+        "workflow-graph-toolbar",
+        "workflow-add-node",
+        "workflow-delete-selected",
+        "workflow-canvas-zoom-out",
+        "workflow-canvas-zoom-reset",
+        "workflow-canvas-zoom-in",
+        "workflow-status"
+      ]) {
+        assert.match(workflowSidebar, new RegExp(`id="${controlId}"`));
+      }
+      assert.match(workflowSidebar, /id="workflow-move-toggle"[^>]*aria-pressed="true"/);
+      assert.match(workflowSidebar, /id="workflow-connect-toggle"[^>]*aria-pressed="true"/);
+      assert.match(workflowSidebar, /id="workflow-pan-toggle"[^>]*aria-pressed="false"/);
+      assert.match(workflowSidebar, /id="workflow-selection-padding"[^>]*value="12"/);
+      assert.match(workflowSidebar, /id="workflow-selection-border-width"[^>]*value="2"/);
+      assert.match(workflowSidebar, /id="workflow-connect-handle-diameter"[^>]*value="14"/);
+      assert.doesNotMatch(screenPage, /app\.mjs/);
+      assert.doesNotMatch(workflowPage, /app\.mjs/);
+    } finally {
+      await new Promise((resolve, reject) =>
+        server.close((error) => error ? reject(error) : resolve())
+      );
+    }
+  });
 });
 
 test("lists project files without exposing hidden paths", async () => {

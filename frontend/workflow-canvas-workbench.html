@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Workflow canvas workbench</title>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/workbench.css">
+  </head>
+  <body class="canvas-workbench">
+    <header class="workbench-header">
+      <div>
+        <p class="workbench-eyebrow">SpecUX canvas workbench</p>
+        <h1>Workflow and Mermaid canvas</h1>
+      </div>
+      <label class="workbench-fixture-picker">
+        Fixture
+        <select id="fixture-select" aria-label="Workflow canvas fixture"></select>
+      </label>
+      <div class="workbench-actions">
+        <button id="reload-fixture" type="button">Reset fixture</button>
+      </div>
+    </header>
+    <main id="main" class="canvas workflow-editing workflow-workbench-canvas workflow-workbench-main">
+      <aside
+        id="workflow-workbench-sidebar"
+        class="workbench-help workflow-workbench-sidebar"
+        aria-label="Workflow canvas tools"
+      >
+        <strong>Workflow tools</strong>
+        <p id="workflow-editor-heading" class="workflow-workbench-file-path" aria-label="Workflow source file"></p>
+        <p>Changes stay in this page and are never saved to a project. Drag nodes to move them; drag the empty canvas to pan.</p>
+        <section class="workbench-tool-controls" aria-labelledby="workflow-workbench-tools-heading">
+          <h2 id="workflow-workbench-tools-heading">Tools</h2>
+          <h3>Workflow view</h3>
+          <nav class="workbench-source-toggle workflow-workbench-view-toggle" aria-label="Workflow view">
+            <button id="workflow-panel-diagram" type="button" aria-pressed="true">Diagram</button>
+            <button id="workflow-panel-source" type="button" aria-pressed="false">Source</button>
+          </nav>
+          <button class="workbench-tool-button" id="workflow-redraw" type="button">Redraw from Mermaid</button>
+          <h3>Interaction tools</h3>
+          <div class="workflow-workbench-action-tools" role="group" aria-label="Workflow interaction tools">
+            <button class="workbench-tool-button" id="workflow-move-toggle" type="button" aria-pressed="true">Move</button>
+            <button class="workbench-tool-button" id="workflow-connect-toggle" type="button" aria-pressed="true">Connect</button>
+            <button class="workbench-tool-button" id="workflow-pan-toggle" type="button" aria-pressed="false">Pan</button>
+          </div>
+          <h3>Selection geometry</h3>
+          <label class="workbench-selection-setting">
+            Selection padding (canvas px)
+            <input id="workflow-selection-padding" type="number" min="0" step="any" value="12" aria-describedby="workflow-selection-padding-error">
+            <p id="workflow-selection-padding-error" aria-live="polite"></p>
+          </label>
+          <label class="workbench-selection-setting">
+            Selection border width (screen px)
+            <input id="workflow-selection-border-width" type="number" min="0" step="any" value="2" aria-describedby="workflow-selection-border-width-error">
+            <p id="workflow-selection-border-width-error" aria-live="polite"></p>
+          </label>
+          <label class="workbench-selection-setting">
+            Connection ball diameter (canvas px)
+            <input id="workflow-connect-handle-diameter" type="number" min="1" step="any" value="14" aria-describedby="workflow-connect-handle-diameter-error">
+            <p id="workflow-connect-handle-diameter-error" aria-live="polite"></p>
+          </label>
+        </section>
+        <section class="workflow-graph-toolbar workflow-workbench-graph-tools" id="workflow-graph-toolbar" aria-label="Workflow graph tools" hidden>
+          <h3>Graph actions</h3>
+          <div class="workflow-graph-actions" role="group" aria-label="Workflow graph actions">
+            <button class="workbench-tool-button" id="workflow-add-node" type="button" draggable="true" title="Drag onto the diagram to add a node" aria-pressed="false">Add node</button>
+            <button class="workbench-tool-button" id="workflow-delete-selected" type="button" disabled>Delete selected</button>
+          </div>
+          <h3>Canvas navigation</h3>
+          <div class="workbench-zoom-controls workflow-workbench-zoom-controls" role="group" aria-label="Canvas zoom">
+            <button class="workbench-tool-button" id="workflow-canvas-zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button class="workbench-tool-button" id="workflow-canvas-zoom-reset" type="button">Reset zoom</button>
+            <button class="workbench-tool-button" id="workflow-canvas-zoom-in" type="button" aria-label="Zoom in">+</button>
+          </div>
+          <p class="workflow-graph-hint">Drag Add node onto the diagram to place it; click Add node to arm one-shot placement. New nodes keep the default label until renamed. Move controls node dragging and Connect controls edge creation. Select a deletable node or edge to enable Delete selected.</p>
+        </section>
+        <section class="workflow-workbench-properties" id="workflow-properties" aria-label="Workflow properties" hidden>
+          <h3 id="workflow-properties-heading">Properties</h3>
+          <p id="workflow-properties-empty">Select a node or edge to edit its properties.</p>
+          <div id="workflow-node-properties" hidden>
+            <label class="workbench-selection-setting">
+              Name
+              <input id="workflow-property-node-name" type="text" aria-label="Node name">
+            </label>
+            <label class="workbench-selection-setting">
+              Shape
+              <select id="workflow-property-node-shape" aria-label="Node shape"></select>
+            </label>
+            <label class="workbench-selection-setting">
+              Click Link
+              <input id="workflow-property-node-click-link" type="url" aria-label="Node Click Link">
+            </label>
+            <button
+              class="workbench-tool-button"
+              id="workflow-property-node-spec-badge"
+              type="button"
+              aria-pressed="false"
+            >Spec badge</button>
+          </div>
+          <div id="workflow-edge-properties" hidden>
+            <label class="workbench-selection-setting">
+              Type
+              <select id="workflow-property-edge-type" aria-label="Edge type"></select>
+            </label>
+            <label class="workbench-selection-setting">
+              Label (optional)
+              <input id="workflow-property-edge-label" type="text" aria-label="Edge label">
+            </label>
+          </div>
+        </section>
+        <div class="workflow-status" id="workflow-status" role="status" aria-live="polite"></div>
+      </aside>
+      <section id="workflow-editor-panel" class="workflow-editor-panel" aria-label="Workflow canvas">
+        <div class="workflow-diagram" id="workflow-diagram" aria-label="Mermaid workflow diagram"></div>
+        <textarea class="workflow-source" id="workflow-source" aria-label="Mermaid workflow source" spellcheck="false" hidden></textarea>
+      </section>
+    </main>
+    <div id="workflow-click-link-popup" class="workflow-click-link-popup" role="status" aria-live="polite" hidden></div>
+    <div id="workbench-stubs" hidden aria-hidden="true"></div>
+    <script type="module" src="/browser/WorkflowCanvasWorkbench.mjs"></script>
+  </body>
+</html>

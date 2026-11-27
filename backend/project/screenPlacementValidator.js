@@ -82,7 +82,7 @@ function validatePlacementTransforms(material, location, context) {
     errors.push(`${location}: rotation must be a number.`);
   }
   if (material.scale !== undefined && !groupValidation.isValidScale(material.scale)) {
-    errors.push(`${location}: scale must be a positive number or positive x/y factors.`);
+    errors.push(`${location}: scale factors must be finite non-zero numbers.`);
   }
   if (material.affine !== undefined && !groupValidation.isValidAffineMatrix(material.affine)) {
     errors.push(`${location}: affine must contain a non-singular a/b/c/d matrix.`);

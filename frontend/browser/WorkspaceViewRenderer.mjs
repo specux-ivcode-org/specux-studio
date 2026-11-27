@@ -1,8 +1,5 @@
-import {
-  isScreenGroup,
-  multiplyAffineMatrices,
-  getScreenPlacementMatrix
-} from "../../shared/ScreenGroups.mjs";
+import { ScreenCanvasRenderer } from "./ScreenCanvasRenderer.mjs";
+import { applyScreenCanvasViewMode } from "./ScreenCanvasViewModes.mjs";
 
 /** Renders the workspace view selected by the editor. */
 export class WorkspaceViewRenderer {
@@ -11,6 +8,7 @@ export class WorkspaceViewRenderer {
   constructor({ state, services }) {
     this.state = state;
     this.services = services;
+    this.screenCanvasRenderer = new ScreenCanvasRenderer({ services });
   }
 
   /** Renders the screen from the current editor data. */
@@ -20,6 +18,28 @@ export class WorkspaceViewRenderer {
     this.configureScreenView(index, selected, options);
     const content = this.createScreenPreview(selected);
     this.renderScreenContent(selected, content);
+  }
+
+  /** Renders a reusable Material preview through the shared Screen canvas. */
+  renderThemeMaterialPreview(material) {
+    const { services } = this;
+    const preview = services.byId("screen-preview");
+    const name = material.data.name || material.id;
+    preview.className = "screen-preview theme-material-preview";
+    preview.setAttribute("aria-label", `${name} Material preview`);
+    preview.title = "";
+    preview.replaceChildren();
+    const content = services.element("div", "form-content");
+    preview.append(content);
+    try {
+      this.screenCanvasRenderer.renderMaterialPreview(material, content);
+      services.byId("screen-stage").setAttribute(
+        "aria-label",
+        "Material canvas with positioned placement"
+      );
+    } catch (error) {
+      services.setPreviewMessage("error", error.message);
+    }
   }
 
   /** Updates the screen view for the current editor state. */
@@ -59,7 +79,8 @@ export class WorkspaceViewRenderer {
     services.byId("material-document-source").oninput = null;
     if (!preserveSpec) {
       services.byId("spec-editor-panel").hidden = true;
-      services.byId("spec-source").oninput = null;
+      const sourceEditor = services.byId("spec-source");
+      if (sourceEditor) sourceEditor.oninput = null;
     }
   }
 
@@ -67,12 +88,11 @@ export class WorkspaceViewRenderer {
   setScreenViewState(selected, preserveTheme, preserveSpec, options) {
     const { state, services } = this;
     const preserveWorkflow = options.preserveWorkflow === true;
-    state.viewingMaterialFile = false;
+    applyScreenCanvasViewMode(state, preserveWorkflow ? "workflow" : "screen");
     state.viewingTheme = preserveTheme;
     state.viewingProject = false;
     state.viewingSpec = preserveSpec;
     state.viewingPreviewState = options.previewStateSelected === true;
-    state.viewingWorkflow = preserveWorkflow;
     if (!preserveWorkflow) state.activeWorkflowPath = null;
     if (!preserveSpec) {
       state.activeSpecPath = null;
@@ -132,54 +152,12 @@ export class WorkspaceViewRenderer {
         "Screen canvas with positioned materials"
       );
       const stateId = services.getActivePreviewStateId(selected.data);
-      this.renderPlacements(selected, selected.data.materials, content, stateId, content);
+      this.screenCanvasRenderer.render(selected, content, stateId);
       services.renderInspector();
     } catch (error) {
       services.setPreviewMessage("error", error.message);
       services.renderInspector();
     }
-  }
-
-  /** Renders the placements from the current editor data. */
-  renderPlacements(
-    screen,
-    placements,
-    parent,
-    stateId,
-    content,
-    parentPath = [],
-    parentTransform = { matrix: { a: 1, b: 0, c: 0, d: 1 } }
-  ) {
-    const { services } = this;
-    for (const [placementIndex, basePlacement] of placements.entries()) {
-      const path = [...parentPath, placementIndex];
-      if (!this.isPlacementVisible(screen, basePlacement, path, stateId)) continue;
-      const placement = services.resolvePlacementForState(basePlacement, stateId, screen.data);
-      const host = services.renderMaterial(placement, placementIndex, path);
-      const frame = services.createMaterialFrame(
-        host, placement, placementIndex, parent, screen, path, parentTransform, content
-      );
-      parent.append(frame);
-      if (isScreenGroup(placement)) {
-        this.renderPlacements(
-          screen,
-          placement.children,
-          host,
-          stateId,
-          content,
-          path,
-          { matrix: multiplyAffineMatrices(parentTransform.matrix, getScreenPlacementMatrix(placement)) }
-        );
-      }
-    }
-  }
-
-  /** Checks whether the placement is visible in the active preview state. */
-  isPlacementVisible(screen, placement, path, stateId) {
-    if (!this.services.isInstanceVisible(placement, stateId, screen.data)) return false;
-    if (path.length !== 1) return true;
-    const layer = screen.data.layers?.find((entry) => entry.id === placement.layer);
-    return this.services.isLayerVisible(layer, stateId, screen.data);
   }
 
   /** Renders the project overview from the current editor data. */
@@ -201,7 +179,8 @@ export class WorkspaceViewRenderer {
     services.byId("material-document-editor-panel").hidden = true;
     services.byId("material-document-source").oninput = null;
     services.byId("spec-editor-panel").hidden = true;
-    services.byId("spec-source").oninput = null;
+    const sourceEditor = services.byId("spec-source");
+    if (sourceEditor) sourceEditor.oninput = null;
     state.viewingMaterialFile = false;
     state.viewingTheme = false;
     state.viewingProject = true;

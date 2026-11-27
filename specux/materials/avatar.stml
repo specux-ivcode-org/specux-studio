@@ -31,8 +31,7 @@ attributes:
     default: 750
     overridable: true
 preview-size:
-  width: 34
-  height: 34
-
+  width: 45
+  height: 47
 ---
 <div class="material-visual" style="justify-content:center;text-align:center;color:${attributes.color};background:${attributes.background};border-radius:${attributes.border-radius}px;font-size:${attributes.font-size}px;font-weight:${attributes.font-weight}">${attributes.initials}</div>

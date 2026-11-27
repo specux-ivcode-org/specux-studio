@@ -38,6 +38,7 @@ async function createGraphEditor(source) {
   const deletedFiles = [];
   const editor = Object.create(WorkflowEditor.prototype);
   editor.state = state;
+  editor.getWorkflowNodeDiagnostics = () => ({});
   editor.services = {
     byId(id) {
       if (id === "workflow-editor-panel") return panel;
@@ -56,9 +57,21 @@ async function createGraphEditor(source) {
   };
   editor.selectedWorkflowEdgeId = null;
   editor.addNodePending = false;
+  editor.workflowMoveEnabled = true;
+  editor.workflowConnectEnabled = true;
+  editor.workflowPanEnabled = false;
+  editor.workflowSelectionPadding = 12;
+  editor.workflowSelectionBorderWidth = 2;
+  editor.workflowConnectHandleDiameter = 14;
+  editor.workflowSelectionPaddingInvalid = false;
+  editor.workflowSelectionBorderWidthInvalid = false;
+  editor.workflowConnectHandleDiameterInvalid = false;
   editor.workflowSpecLinks = new Map();
   editor.workflowPositions = new Map();
   editor.pointerGesture = null;
+  editor.selectionQueue = Promise.resolve();
+  editor.selectionVersion = 0;
+  editor.activeSpecPreview = null;
   editor.applyGraphEdit = (graph) => {
     const updated = serializeWorkflowGraph(graph);
     state.workflowSources.set(state.activeWorkflowPath, updated);
@@ -91,18 +104,52 @@ test("adds a node from the armed diagram-click action and keeps its ID stable", 
   assert.deepEqual(editor.workflowPositions.get("new-step"), { x: 123, y: 45 });
   assert.match(state.workflowSources.get(state.activeWorkflowPath), /new-step\["New step"\]/);
   assert.equal(editor.addNodePending, false);
-  assert.equal(editor.pendingNodeLabelEditId, "new-step");
+  assert.equal(editor.pendingNodeLabelEditId, undefined);
+  assert.equal(typeof editor.startPendingNodeLabelEdit, "undefined");
+});
 
-  const label = {};
-  const node = { querySelector: () => label };
-  const diagram = { querySelectorAll: () => [node] };
-  let editRequest = null;
-  editor.services = { byId: () => diagram };
-  editor.getNodeId = () => "new-step";
-  editor.startInlineLabelEdit = (...args) => { editRequest = args; };
-  editor.startPendingNodeLabelEdit(state.activeWorkflowPath);
-  assert.deepEqual(editRequest, ["node", "new-step", label]);
-  assert.equal(editor.pendingNodeLabelEditId, null);
+test("places a node by dragging the Add node control and keeps its default label", async () => {
+  const { editor, state, changes } = await createGraphEditor(
+    'flowchart TD\n  start["Start"]\n'
+  );
+  const svg = {};
+  const diagram = { querySelector: (selector) => selector === "svg" ? svg : null };
+  let preview = null;
+  editor.services.byId = (id) => id === "workflow-diagram" ? diagram : null;
+  editor.isGraphEditingEnabled = () => true;
+  editor.getDiagramPoint = (event) => event.point;
+  editor.createWorkflowNodePreview = (_svg, point) => {
+    preview = {
+      transform: `translate(${point.x} ${point.y})`,
+      removed: false,
+      setAttribute(_name, value) { this.transform = value; },
+      remove() { this.removed = true; }
+    };
+    return preview;
+  };
+  let inlineEditorStarted = false;
+  editor.startInlineLabelEdit = () => { inlineEditorStarted = true; };
+  const event = {
+    dataTransfer: {
+      types: ["application/x-specux-workflow-node"],
+      dropEffect: "none"
+    },
+    point: { x: 123, y: 45 },
+    preventDefault() {}
+  };
+
+  assert.equal(editor.handleWorkflowNodeDragOver(event), true);
+  assert.equal(event.dataTransfer.dropEffect, "copy");
+  assert.equal(preview.transform, "translate(123 45)");
+  assert.equal(editor.handleWorkflowNodeDrop(event), true);
+
+  assert.equal(changes.length, 1);
+  assert.equal(state.selectedWorkflowNodeId, "new-step");
+  assert.deepEqual(editor.workflowPositions.get("new-step"), { x: 123, y: 45 });
+  assert.match(state.workflowSources.get(state.activeWorkflowPath), /new-step\["New step"\]/);
+  assert.equal(preview.removed, true);
+  assert.equal(inlineEditorStarted, false);
+  assert.equal(editor.pendingNodeLabelEditId, undefined);
 });
 
 test("clears node and edge selection when empty workflow space is clicked", async () => {
@@ -590,7 +637,7 @@ test("connects nodes by drag and deletes the edge without removing endpoints", a
   assert.match(state.workflowSources.get(state.activeWorkflowPath), /first --> second/);
   assert.equal(editor.selectedWorkflowEdgeId, "edge-1");
 
-  editor.deleteSelectedEdge();
+  assert.equal(editor.deleteSelectedWorkflowItem(), true);
   const source = state.workflowSources.get(state.activeWorkflowPath);
   assert.doesNotMatch(source, /first --> second/);
   assert.match(source, /first\["First"\]/);
@@ -650,6 +697,87 @@ test("updates and clears a selected edge label through the graph edit pipeline",
   assert.equal(changes.length, 2);
 });
 
+test("updates a workflow edge type while preserving its label and endpoints", async () => {
+  const source = [
+    "flowchart LR",
+    '  first["First"]',
+    '  second["Second"]',
+    "  first -->|Continue| second"
+  ].join("\n");
+  const { editor, state, changes, warnings } = await createGraphEditor(source);
+
+  assert.equal(editor.updateWorkflowEdgeType("edge-1", "dotted-arrow"), true);
+  assert.match(
+    state.workflowSources.get(state.activeWorkflowPath),
+    /first -\.->\|Continue\| second/
+  );
+  assert.equal(editor.updateWorkflowEdgeType("edge-1", "dotted-arrow"), false);
+  assert.equal(editor.updateWorkflowEdgeType("edge-1", "line"), false);
+  assert.equal(warnings.at(-1), 'Unsupported workflow edge type "line".');
+  assert.equal(editor.updateWorkflowEdgeType("edge-1", "unknown"), false);
+  assert.equal(warnings.at(-1), 'Unsupported workflow edge type "unknown".');
+  assert.equal(changes.length, 1);
+});
+
+test("updates a node Click Link through the graph source and validation pipeline", async () => {
+  const { parseWorkflowClickDirectives } = await loadWorkflowEditor();
+  const source = [
+    "flowchart LR",
+    '  start["Start"]',
+    '  step["Step"]',
+    "  start --> step",
+    '  click start href "specux://screen/home/screen.yml"',
+    '  click step href "specux://screen/home/screen.yml?placement=card"'
+  ].join("\n");
+  const { editor, state, changes } = await createGraphEditor(source);
+  const nextLink = "specux://screen/settings/screen.yml?placement=card&state=editing";
+
+  assert.equal(editor.updateWorkflowNodeClickLink("step", nextLink), true);
+  assert.equal(
+    parseWorkflowClickDirectives(
+      state.workflowSources.get(state.activeWorkflowPath)
+    ).clickLinks.get("step"),
+    nextLink
+  );
+  assert.equal(editor.updateWorkflowNodeClickLink("step", ""), true);
+  assert.equal(
+    parseWorkflowClickDirectives(
+      state.workflowSources.get(state.activeWorkflowPath)
+    ).clickLinks.has("step"),
+    false
+  );
+  const beforeInvalidUpdate = state.workflowSources.get(state.activeWorkflowPath);
+  assert.equal(
+    editor.updateWorkflowNodeClickLink("step", "https://example.com"),
+    false
+  );
+  assert.equal(state.workflowSources.get(state.activeWorkflowPath), beforeInvalidUpdate);
+  assert.equal(changes.length, 2);
+});
+
+test("updates a workflow node shape through the graph edit pipeline", async () => {
+  const source = [
+    "flowchart LR",
+    '  start(("Start")):::workflowRoot',
+    '  step["Step"]:::workflowStep',
+    "  start --> step",
+    '  click start href "specux://screen/home/screen.yml"'
+  ].join("\n");
+  const { editor, state, changes, warnings } = await createGraphEditor(source);
+
+  assert.equal(editor.updateWorkflowNodeShape("step", "stadium"), true);
+  const updatedSource = state.workflowSources.get(state.activeWorkflowPath);
+  const graph = (await import("../frontend/browser/WorkflowGraphModel.mjs"))
+    .parseWorkflowGraph(updatedSource);
+  assert.equal(graph.nodes.find((node) => node.id === "step").shape, "stadium");
+  assert.match(updatedSource, /step\("Step"\):::workflowStep/);
+  assert.match(updatedSource, /click start href "specux:\/\/screen\/home\/screen\.yml"/);
+  assert.equal(editor.updateWorkflowNodeShape("step", "stadium"), false);
+  assert.equal(editor.updateWorkflowNodeShape("step", "hexagon"), false);
+  assert.equal(warnings.at(-1), 'Unsupported workflow node shape "hexagon".');
+  assert.equal(changes.length, 1);
+});
+
 test("deletes a node, its incident edges, and its target directive in one edit", async () => {
   const original = [
     "flowchart LR",
@@ -663,7 +791,7 @@ test("deletes a node, its incident edges, and its target directive in one edit",
   const { editor, state, changes } = await createGraphEditor(original);
   state.selectedWorkflowNodeId = "second";
 
-  editor.deleteSelectedNode();
+  assert.equal(editor.deleteSelectedWorkflowItem(), true);
 
   const source = state.workflowSources.get(state.activeWorkflowPath);
   assert.doesNotMatch(source, /\bsecond\b/);
@@ -673,7 +801,7 @@ test("deletes a node, its incident edges, and its target directive in one edit",
   assert.equal(changes.length, 1);
 });
 
-test("keeps the first source-order node undeletable from controls and the keyboard", async () => {
+test("keeps the first source-order node undeletable through canvas actions", async () => {
   const original = [
     "flowchart LR",
     '  start["Start"]',
@@ -684,40 +812,33 @@ test("keeps the first source-order node undeletable from controls and the keyboa
   const { editor, state, changes } = await createGraphEditor(original);
   state.selectedWorkflowNodeId = "start";
 
-  const deleteNodeButton = {};
-  const deleteEdgeButton = {};
+  const deleteSelectedButton = {};
   const addNodeButton = {
     setAttribute() {},
     classList: { toggle() {} }
   };
   editor.services.byId = (id) => ({
-    "workflow-delete-node": deleteNodeButton,
-    "workflow-delete-edge": deleteEdgeButton
+    "workflow-delete-selected": deleteSelectedButton
   })[id] || null;
   editor.updateGraphControlButtons(addNodeButton, true);
 
-  assert.equal(deleteNodeButton.disabled, true);
-  editor.deleteSelectedNode();
-
-  const diagram = {
-    ownerDocument: { activeElement: {}, querySelector: () => null }
-  };
-  editor.services.byId = (id) =>
-    id === "workflow-diagram" ? diagram : null;
-  const event = {
-    key: "Delete",
-    target: { closest: () => null },
-    preventDefault() { this.defaultPrevented = true; }
-  };
-  editor.handleWorkflowKeyDown(event);
-
-  assert.equal(event.defaultPrevented, undefined);
+  assert.equal(deleteSelectedButton.disabled, true);
+  assert.equal(editor.deleteSelectedWorkflowItem(), false);
   assert.equal(state.workflowSources.get(state.activeWorkflowPath), original);
   assert.equal(state.selectedWorkflowNodeId, "start");
   assert.equal(changes.length, 0);
+
+  state.selectedWorkflowNodeId = null;
+  editor.selectedWorkflowEdgeId = "edge-1";
+  editor.isGraphEditingEnabled = () => true;
+  editor.updateGraphControlButtons(addNodeButton, true);
+  assert.equal(deleteSelectedButton.disabled, false);
+  assert.equal(editor.deleteSelectedWorkflowItem(), true);
+  assert.doesNotMatch(state.workflowSources.get(state.activeWorkflowPath), /start --> next/);
+  assert.match(state.workflowSources.get(state.activeWorkflowPath), /next --> start/);
 });
 
-test("Delete removes the selected node and incident edges without deleting while editing text", async () => {
+test("deletes the selected node and incident edges through Delete selected", async () => {
   const original = [
     "flowchart LR",
     '  first["First"]',
@@ -727,35 +848,98 @@ test("Delete removes the selected node and incident edges without deleting while
   ].join("\n");
   const { editor, state, changes } = await createGraphEditor(original);
   state.selectedWorkflowNodeId = "second";
-  const diagram = {
-    ownerDocument: { activeElement: {}, querySelector: () => null }
-  };
-  const byId = editor.services.byId.bind(editor.services);
-  editor.services.byId = (id) => id === "workflow-diagram" ? diagram : byId(id);
-  const event = {
-    key: "Delete",
-    target: { closest: () => null },
-    preventDefault() { this.defaultPrevented = true; }
-  };
 
-  editor.handleWorkflowKeyDown(event);
+  assert.equal(editor.deleteSelectedWorkflowItem(), true);
 
   const updated = state.workflowSources.get(state.activeWorkflowPath);
-  assert.equal(event.defaultPrevented, true);
   assert.doesNotMatch(updated, /second|first --> second|second --> first/);
   assert.match(updated, /first\["First"\]/);
   assert.equal(state.selectedWorkflowNodeId, null);
   assert.equal(changes.length, 1);
+});
 
-  state.selectedWorkflowNodeId = "first";
-  const textEditEvent = {
-    key: "Delete",
-    target: { closest: (selector) => selector.includes("input") ? {} : null },
-    preventDefault() { this.defaultPrevented = true; }
+test("pins all current node positions before deleting an edge", async () => {
+  const source = [
+    "flowchart LR",
+    '  first["First"]',
+    '  second["Second"]',
+    "  first --> second"
+  ].join("\n");
+  const { parseWorkflowGraph } = await import(
+    "../frontend/browser/WorkflowGraphModel.mjs"
+  );
+  const { editor } = await createGraphEditor(source);
+  const edgeId = parseWorkflowGraph(source).edges[0].id;
+  const nodePositions = new Map([
+    ["first", { x: 120, y: 80 }],
+    ["second", { x: 420, y: 180 }]
+  ]);
+  const nodes = [...nodePositions.keys()].map((id) => ({
+    getAttribute: (name) => name === "data-id" ? id : null
+  }));
+  const svg = {};
+  const diagram = {
+    querySelector: (selector) => selector === "svg" ? svg : null,
+    querySelectorAll: (selector) => selector === "g.node" ? nodes : []
   };
-  editor.handleWorkflowKeyDown(textEditEvent);
-  assert.equal(textEditEvent.defaultPrevented, undefined);
-  assert.equal(state.selectedWorkflowNodeId, "first");
+  let editedGraph = null;
+  editor.services.byId = (id) => id === "workflow-diagram" ? diagram : null;
+  editor.isGraphEditingEnabled = () => true;
+  editor.getNodeCenter = (_svg, node) => nodePositions.get(node.getAttribute("data-id"));
+  editor.applyGraphEdit = (graph) => {
+    editedGraph = graph;
+    return true;
+  };
+  editor.selectedWorkflowEdgeId = edgeId;
+
+  assert.equal(editor.deleteSelectedWorkflowItem(), true);
+
+  assert.deepEqual(editor.workflowPositions, nodePositions);
+  assert.equal(editedGraph.edges.length, 0);
+  assert.equal(editor.selectedWorkflowEdgeId, null);
+});
+
+test("keeps surviving node positions when deleting a node", async () => {
+  const source = [
+    "flowchart LR",
+    '  first["First"]',
+    '  middle["Middle"]',
+    '  last["Last"]',
+    "  first --> middle",
+    "  middle --> last"
+  ].join("\n");
+  const { editor, state } = await createGraphEditor(source);
+  const nodePositions = new Map([
+    ["first", { x: 120, y: 80 }],
+    ["middle", { x: 320, y: 180 }],
+    ["last", { x: 520, y: 80 }]
+  ]);
+  const nodes = [...nodePositions.keys()].map((id) => ({
+    getAttribute: (name) => name === "data-id" ? id : null
+  }));
+  const svg = {};
+  const diagram = {
+    querySelector: (selector) => selector === "svg" ? svg : null,
+    querySelectorAll: (selector) => selector === "g.node" ? nodes : []
+  };
+  let editedGraph = null;
+  editor.services.byId = (id) => id === "workflow-diagram" ? diagram : null;
+  editor.isGraphEditingEnabled = () => true;
+  editor.getNodeCenter = (_svg, node) => nodePositions.get(node.getAttribute("data-id"));
+  editor.setWorkflowPlacementPicking = () => {};
+  editor.applyGraphEdit = (graph) => {
+    editedGraph = graph;
+    return true;
+  };
+  state.selectedWorkflowNodeId = "middle";
+
+  assert.equal(editor.deleteSelectedWorkflowItem(), true);
+
+  assert.deepEqual(editor.workflowPositions, new Map([
+    ["first", { x: 120, y: 80 }],
+    ["last", { x: 520, y: 80 }]
+  ]));
+  assert.deepEqual(editedGraph.nodes.map(({ id }) => id), ["first", "last"]);
 });
 
 test("picks linked Screen placements, preserves state, and ignores duplicates", async () => {
@@ -1052,6 +1236,47 @@ test("clears transient positions when switching to Source mode and rerenders on 
   ]]);
 });
 
+test("redraws the diagram from Mermaid source and clears transient layout state", async () => {
+  const { editor, state } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const source = { hidden: true };
+  const diagram = { hidden: false };
+  const diagramButton = { setAttribute() {} };
+  const sourceButton = { setAttribute() {} };
+  const calls = [];
+  editor.workflowPositions.set("first", { x: 150, y: 80 });
+  editor.workflowCamera = { x: 20, y: 30, zoom: 2 };
+  editor.workflowCameraZoom = 2;
+  editor.validationTimer = setTimeout(() => {}, 60000);
+  editor.renderGraphControls = () => {};
+  editor.renderWorkflowDiagram = (...args) => calls.push(args);
+  editor.services = {
+    byId(id) {
+      return {
+        "workflow-diagram": diagram,
+        "workflow-source": source,
+        "workflow-panel-diagram": diagramButton,
+        "workflow-panel-source": sourceButton
+      }[id];
+    },
+    publishSelection() {}
+  };
+
+  editor.redrawWorkflowFromMermaid();
+
+  assert.equal(editor.validationTimer, null);
+  assert.equal(editor.workflowPositions.size, 0);
+  assert.equal(editor.workflowPositionsNeedReset, false);
+  assert.equal(editor.workflowCamera, null);
+  assert.equal(editor.workflowCameraZoom, 1);
+  assert.equal(diagram.hidden, false);
+  assert.equal(source.hidden, true);
+  assert.deepEqual(calls, [[
+    state.workflowSources.get(state.activeWorkflowPath),
+    state.activeWorkflowPath,
+    false
+  ]]);
+});
+
 test("moves node bodies without creating edges and preserves their positions", async () => {
   const { editor, state } = await createGraphEditor(
     'flowchart LR\n  first["First"]\n  second["Second"]\n'
@@ -1102,6 +1327,243 @@ test("moves node bodies without creating edges and preserves their positions", a
   assert.equal(editor.pointerGesture.type, "move");
 });
 
+test("badge pointer-downs do not start node movement or canvas panning", async () => {
+  const { editor } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const diagram = {
+    querySelector: () => ({}),
+    setPointerCapture() { this.captured = true; }
+  };
+  editor.services = { byId: () => diagram };
+  editor.workflowCamera = { x: 0, y: 0, width: 100, height: 100 };
+  editor.workflowPanEnabled = true;
+  const badgeTarget = {
+    closest: (selector) =>
+      selector.includes(".workflow-node-badge") ? {} : null
+  };
+  const pointerDown = {
+    button: 0,
+    pointerId: 7,
+    clientX: 50,
+    clientY: 40,
+    target: badgeTarget,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() {}
+  };
+
+  editor.startWorkflowCanvasGesture(pointerDown);
+  assert.equal(editor.pointerGesture, null);
+  assert.equal(diagram.captured, undefined);
+
+  editor.workflowPanEnabled = false;
+  const listeners = {};
+  const node = {
+    ownerSVGElement: {},
+    addEventListener: (name, handler) => { listeners[name] = handler; }
+  };
+  editor.isGraphEditingEnabled = () => true;
+  editor.bindWorkflowNodeMove(node, "first", null, null);
+  listeners.pointerdown(pointerDown);
+
+  assert.equal(editor.pointerGesture, null);
+  assert.equal(pointerDown.prevented, undefined);
+});
+
+test("keeps node selection available while Move is disabled", async () => {
+  const { editor, state } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const listeners = {};
+  const node = {
+    addEventListener: (name, handler) => { listeners[name] = handler; }
+  };
+  let graphControlsRendered = 0;
+  let inspectorRendered = 0;
+  editor.services = { renderInspector: () => { inspectorRendered += 1; } };
+  editor.isGraphEditingEnabled = () => true;
+  editor.renderGraphControls = () => { graphControlsRendered += 1; };
+  editor.workflowMoveEnabled = false;
+  editor.selectedWorkflowEdgeId = "edge";
+  editor.bindWorkflowNodeMove(node, "first", null, null);
+
+  listeners.pointerdown({
+    button: 0,
+    target: { closest: () => null }
+  });
+
+  assert.equal(state.selectedWorkflowNodeId, "first");
+  assert.equal(editor.selectedWorkflowEdgeId, null);
+  assert.equal(editor.pointerGesture, null);
+  assert.equal(graphControlsRendered, 1);
+  assert.equal(inspectorRendered, 1);
+});
+
+test("disabling Move and Connect cancels matching active gestures", async () => {
+  const { editor } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const canceledGestures = [];
+  editor.cancelWorkflowPointerGesture = () => {
+    canceledGestures.push(editor.pointerGesture.type);
+    editor.pointerGesture = null;
+  };
+  editor.renderGraphControls = () => {};
+  editor.pointerGesture = { type: "move" };
+
+  editor.setWorkflowMoveEnabled(false);
+  editor.pointerGesture = { type: "connect" };
+  editor.setWorkflowConnectEnabled(false);
+
+  assert.deepEqual(canceledGestures, ["move", "connect"]);
+  assert.equal(editor.workflowMoveEnabled, false);
+  assert.equal(editor.workflowConnectEnabled, false);
+});
+
+test("Pan preserves selection and prevents selecting or clearing graph items", async () => {
+  const { editor, state } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  state.selectedWorkflowNodeId = "first";
+  editor.workflowPanEnabled = true;
+
+  assert.equal(editor.selectNode("second", null), false);
+  assert.equal(editor.selectWorkflowEdge("edge-1", {}), false);
+  assert.equal(editor.clearWorkflowSelection(), false);
+  editor.handleDiagramClick({ target: { closest: () => null } });
+
+  assert.equal(state.selectedWorkflowNodeId, "first");
+  assert.equal(editor.selectedWorkflowEdgeId, null);
+});
+
+test("Pan mode drags from nodes and keeps the selected node selected", async () => {
+  const { editor, state } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const classes = new Set();
+  const svg = {};
+  const diagram = {
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name)
+    },
+    querySelector: () => svg,
+    setPointerCapture(pointerId) { this.captured = pointerId; }
+  };
+  editor.services.byId = (id) => id === "workflow-diagram" ? diagram : null;
+  editor.workflowCamera = { x: 0, y: 0, width: 100, height: 100 };
+  editor.workflowPanEnabled = true;
+  state.selectedWorkflowNodeId = "first";
+  editor.suppressNextDiagramClick = () => {};
+  const event = {
+    button: 0,
+    pointerId: 7,
+    clientX: 50,
+    clientY: 40,
+    target: {
+      closest: (selector) =>
+        selector.includes(".workflow-node-badge") ? null : {}
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  };
+
+  editor.startWorkflowCanvasGesture(event);
+
+  assert.equal(editor.pointerGesture.type, "pan");
+  assert.equal(diagram.captured, 7);
+  assert.equal(classes.has("is-panning"), true);
+  editor.selectNode("second", null);
+  editor.finishWorkflowPointerGesture(event);
+
+  assert.equal(state.selectedWorkflowNodeId, "first");
+  assert.equal(editor.pointerGesture, null);
+  assert.equal(classes.has("is-panning"), false);
+});
+
+test("Studio pans from empty drags and uses Space to pan over graph content", async () => {
+  const { editor, state } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const classes = new Set();
+  const svg = {};
+  const diagram = {
+    hidden: false,
+    clientWidth: 100,
+    clientHeight: 100,
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name)
+    },
+    querySelector: () => svg,
+    setPointerCapture(pointerId) { this.captured = pointerId; }
+  };
+  editor.studioPanGestures = true;
+  editor.workflowCamera = { x: 0, y: 0, width: 100, height: 100 };
+  editor.services.byId = (id) => {
+    if (id === "workflow-diagram") return diagram;
+    if (id === "workflow-source") return { hidden: true };
+    return null;
+  };
+  const backgroundTarget = { closest: () => null };
+  const nodeTarget = { closest: (selector) => selector.includes("g.node") ? {} : null };
+  const emptyDrag = {
+    button: 0,
+    pointerId: 8,
+    clientX: 10,
+    clientY: 10,
+    target: backgroundTarget,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.propagationStopped = true; }
+  };
+
+  assert.equal(editor.shouldStartWorkflowPan(emptyDrag), true);
+  assert.equal(editor.shouldStartWorkflowPan({ ...emptyDrag, target: nodeTarget }), false);
+  assert.equal(editor.setWorkflowPanModifierActive(true), true);
+  assert.equal(editor.shouldStartWorkflowPan({ ...emptyDrag, target: nodeTarget }), true);
+  editor.startWorkflowCanvasGesture({ ...emptyDrag, target: nodeTarget });
+  assert.equal(editor.pointerGesture.pending, false);
+  editor.finishWorkflowPointerGesture({ pointerId: 8, clientX: 10, clientY: 10 });
+  editor.setWorkflowPanModifierActive(false);
+  editor.suppressedDiagramClick = null;
+
+  let clearedSelection = 0;
+  editor.clearWorkflowSelection = () => { clearedSelection += 1; };
+  editor.startWorkflowCanvasGesture(emptyDrag);
+  editor.finishWorkflowPointerGesture({ pointerId: 8, clientX: 10, clientY: 10 });
+  assert.equal(editor.suppressedDiagramClick, null);
+  editor.handleDiagramClick({ target: backgroundTarget });
+  assert.equal(clearedSelection, 1);
+
+  editor.startWorkflowCanvasGesture(emptyDrag);
+  assert.equal(editor.pointerGesture.pending, true);
+  assert.equal(emptyDrag.defaultPrevented, undefined);
+  assert.equal(emptyDrag.propagationStopped, undefined);
+  let cameraUpdates = 0;
+  editor.setWorkflowCamera = () => { cameraUpdates += 1; };
+  editor.updateWorkflowPointerGesture({
+    pointerId: 8,
+    clientX: 20,
+    clientY: 20,
+    preventDefault() {}
+  });
+  assert.equal(editor.pointerGesture.pending, false);
+  assert.equal(classes.has("is-panning"), true);
+  assert.equal(cameraUpdates, 1);
+  editor.finishWorkflowPointerGesture({ pointerId: 8, clientX: 20, clientY: 20 });
+  assert.equal(classes.has("is-panning"), false);
+  assert.equal(editor.suppressedDiagramClick.x, 20);
+  assert.equal(state.viewingWorkflow, true);
+});
+
+test("enabling Pan cancels an active graph gesture without clearing selection", async () => {
+  const { editor, state } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const canceledGestures = [];
+  editor.addNodePending = true;
+  editor.pointerGesture = { type: "move" };
+  state.selectedWorkflowNodeId = "first";
+  editor.cancelWorkflowPointerGesture = () => {
+    canceledGestures.push(editor.pointerGesture.type);
+    editor.pointerGesture = null;
+  };
+  editor.renderGraphControls = () => {};
+
+  editor.setWorkflowPanEnabled(true);
+
+  assert.equal(editor.workflowPanEnabled, true);
+  assert.equal(editor.addNodePending, false);
+  assert.equal(state.selectedWorkflowNodeId, "first");
+  assert.deepEqual(canceledGestures, ["move"]);
+});
+
 test("allows nodes to move beyond the initial diagram viewBox", async () => {
   const { editor } = await createGraphEditor('flowchart LR\n  first["First"]\n');
   const listeners = {};
@@ -1141,13 +1603,16 @@ test("allows nodes to move beyond the initial diagram viewBox", async () => {
 });
 
 test("removes Mermaid's inline SVG width cap before applying the workflow camera", async () => {
-  const { editor, state } = await createGraphEditor('flowchart TD\n  first["First"]\n');
+  const { editor, state } = await createGraphEditor(
+    'flowchart LR\n  first["First"]\n  second["Second"]\n  first --> second\n'
+  );
   const styles = new Map([["max-width", "168px"]]);
   const svg = {
     style: {
       getPropertyValue: (property) => styles.get(property) || "",
       removeProperty(property) { styles.delete(property); }
-    }
+    },
+    querySelectorAll: () => []
   };
   const diagram = {
     innerHTML: "",
@@ -1155,6 +1620,7 @@ test("removes Mermaid's inline SVG width cap before applying the workflow camera
     querySelectorAll: () => []
   };
   const cameraWidthCaps = [];
+  let geometryUpdateCount = 0;
   editor.services = { byId: (id) => id === "workflow-diagram" ? diagram : null };
   editor.renderDiagramSvg = async () => ({ svg: "<svg></svg>" });
   editor.isCurrentDiagram = () => true;
@@ -1163,10 +1629,9 @@ test("removes Mermaid's inline SVG width cap before applying the workflow camera
   };
   editor.applyWorkflowPositions = () => {};
   editor.renderWorkflowNodes = () => [];
-  editor.updateWorkflowEdgeGeometry = () => {};
+  editor.updateWorkflowEdgeGeometry = () => { geometryUpdateCount += 1; };
   editor.validateLinkedWorkflowNodes = () => {};
   editor.bindRenderedGraphInteractions = () => {};
-  editor.updateSpecLinkSelection = () => {};
 
   await editor.renderActiveDiagram(
     state.workflowSources.get(state.activeWorkflowPath),
@@ -1180,6 +1645,7 @@ test("removes Mermaid's inline SVG width cap before applying the workflow camera
   );
 
   assert.deepEqual(cameraWidthCaps, [""]);
+  assert.equal(geometryUpdateCount, 1);
 });
 
 test("defers camera initialization until the workflow diagram has visible dimensions", async () => {
@@ -1278,6 +1744,7 @@ test("pans and zooms an unbounded workflow camera around the canvas pointer", as
   editor.services = { byId: () => diagram };
   editor.workflowCamera = null;
   editor.workflowCameraZoom = 1;
+  editor.workflowPanEnabled = true;
   editor.applyWorkflowCamera(svg);
   const initial = { ...editor.workflowCamera };
 
@@ -1309,6 +1776,38 @@ test("pans and zooms an unbounded workflow camera around the canvas pointer", as
   assert.equal(svg.attributes.viewBox, `${editor.workflowCamera.x} ${editor.workflowCamera.y} ${editor.workflowCamera.width} ${editor.workflowCamera.height}`);
 });
 
+test("workflow canvas pans only for primary drags while Pan is enabled", async () => {
+  const { editor } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const diagram = {
+    querySelector: () => ({}),
+    classList: { add() {}, remove() {} },
+    setPointerCapture() {}
+  };
+  editor.services.byId = () => diagram;
+  editor.workflowCamera = { x: 0, y: 0, width: 100, height: 100 };
+  const pointerDown = {
+    button: 0,
+    pointerId: 10,
+    clientX: 10,
+    clientY: 10,
+    target: { closest: () => null },
+    preventDefault() {},
+    stopPropagation() {}
+  };
+
+  assert.equal(editor.shouldStartWorkflowPan(pointerDown), false);
+  editor.startWorkflowCanvasGesture(pointerDown);
+  assert.equal(editor.pointerGesture, null);
+
+  editor.workflowPanEnabled = true;
+  assert.equal(editor.shouldStartWorkflowPan(pointerDown), true);
+  editor.startWorkflowCanvasGesture(pointerDown);
+  assert.equal(editor.pointerGesture.type, "pan");
+
+  editor.pointerGesture = null;
+  assert.equal(editor.shouldStartWorkflowPan({ ...pointerDown, button: 1 }), false);
+});
+
 test("edge hit targets do not start canvas pan or node-placement gestures", async () => {
   const { editor, state } = await createGraphEditor(
     "flowchart LR\n  first --> second"
@@ -1324,7 +1823,7 @@ test("edge hit targets do not start canvas pan or node-placement gestures", asyn
   };
   editor.services.byId = () => diagram;
   editor.workflowCamera = { x: 0, y: 0, width: 100, height: 100 };
-  editor.workflowSpacePressed = false;
+  editor.workflowPanEnabled = false;
   editor.addNodePending = false;
   const pointerDown = {
     button: 0,
@@ -1363,7 +1862,7 @@ test("connection handles start edge gestures instead of canvas pan or node place
   };
   editor.services.byId = () => diagram;
   editor.workflowCamera = { x: 0, y: 0, width: 100, height: 100 };
-  editor.workflowSpacePressed = false;
+  editor.workflowPanEnabled = false;
   editor.addNodePending = false;
   const pointerDown = {
     button: 0,
@@ -1435,6 +1934,7 @@ test("updates edge hit targets and labels after recalculating a route", async ()
   const hitTarget = { setAttribute(name, value) { this[name] = value; } };
   const path = {
     d: "M0,0L1,1",
+    style: { strokeDasharray: "0 0 32 4", strokeDashoffset: "0" },
     parentNode: { querySelector: () => hitTarget },
     setAttribute(name, value) { this[name] = value; },
     getTotalLength() { return 20; },
@@ -1454,7 +1954,7 @@ test("updates edge hit targets and labels after recalculating a route", async ()
   editor.getNodeBoundsInSvg = (root, node) => bounds[node.id];
   const graph = {
     editable: true,
-    edges: [{ source: "first", target: "second" }]
+    edges: [{ source: "first", target: "second", type: "arrow" }]
   };
   const nodes = Object.keys(bounds).map((id) => ({ id }));
 
@@ -1462,7 +1962,14 @@ test("updates edge hit targets and labels after recalculating a route", async ()
 
   assert.notEqual(path.d, "M0,0L1,1");
   assert.equal(hitTarget.d, path.d);
+  assert.equal(path.style.strokeDasharray, "none");
+  assert.equal(path.style.strokeDashoffset, "0");
   assert.equal(label.transform, "translate(10, 15)");
+
+  graph.edges[0].type = "dotted-arrow";
+  path.style.strokeDasharray = "2 4";
+  editor.updateWorkflowEdgeGeometry(graph, svg, nodes);
+  assert.equal(path.style.strokeDasharray, "2 4");
 });
 
 /** Asserts that an orthogonal route avoids an expanded node rectangle. */
@@ -1640,6 +2147,47 @@ test("shows connection ports on the selected node and connects by dragging one",
   assert.deepEqual(connection, ["first", "second"]);
 });
 
+test("Pan keeps enabled connection ports visible but prevents connecting from them", async () => {
+  const { editor } = await createGraphEditor('flowchart LR\n  first["First"]\n');
+  const element = () => ({
+    attributes: {},
+    children: [],
+    classList: { add() {} },
+    style: { setProperty() {} },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(name, handler) { this[name] = handler; },
+    append(...children) { this.children.push(...children); }
+  });
+  const svg = {
+    ownerDocument: { createElementNS: () => element() },
+    append(overlay) { this.overlay = overlay; }
+  };
+  const node = {
+    ownerDocument: svg.ownerDocument,
+    ownerSVGElement: svg
+  };
+  editor.getNodeBoundsInSvg = () => ({
+    left: 0,
+    right: 80,
+    top: 0,
+    bottom: 40,
+    center: { x: 40, y: 20 }
+  });
+  editor.getNodeId = () => "first";
+  editor.workflowPanEnabled = true;
+
+  editor.renderWorkflowSelectionOverlay(node, true);
+
+  const handles = svg.overlay.children[1];
+  assert.equal(handles.children.length, 8);
+  handles.children[3].pointerdown({
+    button: 0,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert.equal(editor.pointerGesture, null);
+});
+
 test("adds connection ports only to the selected workflow node", async () => {
   const { editor } = await createGraphEditor(
     'flowchart LR\n  first["First"]\n  second["Second"]\n'
@@ -1652,10 +2200,18 @@ test("adds connection ports only to the selected workflow node", async () => {
       name: null,
       add(name) { this.name = name; }
     },
+    style: {
+      values: new Map(),
+      setProperty(name, value) { this.values.set(name, value); },
+      getPropertyValue(name) { return this.values.get(name) || ""; }
+    },
     setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener(name, handler) { this.listeners[name] = handler; },
     append(...children) { this.children.push(...children); },
-    remove() { this.removed = true; }
+    remove() {
+      this.removed = true;
+      this.parentNode?.children.splice(this.parentNode.children.indexOf(this), 1);
+    }
   });
   const documentObject = { createElementNS: makeElement };
   const svg = {
@@ -1687,7 +2243,22 @@ test("adds connection ports only to the selected workflow node", async () => {
       return [];
     }
   };
-  editor.services = { byId: () => diagram };
+  const geometryInputs = new Map([
+    ["workflow-selection-padding", { setAttribute(name, value) { this[name] = value; } }],
+    ["workflow-selection-border-width", { setAttribute(name, value) { this[name] = value; } }],
+    ["workflow-connect-handle-diameter", { setAttribute(name, value) { this[name] = value; } }]
+  ]);
+  const geometryErrors = new Map([
+    ["workflow-selection-padding-error", { textContent: "" }],
+    ["workflow-selection-border-width-error", { textContent: "" }],
+    ["workflow-connect-handle-diameter-error", { textContent: "" }]
+  ]);
+  editor.services = {
+    byId(id) {
+      if (id === "workflow-diagram") return diagram;
+      return geometryInputs.get(id) || geometryErrors.get(id) || null;
+    }
+  };
   editor.state.selectedWorkflowNodeId = "second";
   editor.isGraphEditingEnabled = () => true;
   editor.getNodeId = (node) => node.id;
@@ -1704,6 +2275,48 @@ test("adds connection ports only to the selected workflow node", async () => {
   assert.equal(svg.children.length, 1);
   assert.equal(svg.children[0].children[1].children.length, 8);
   assert.equal(svg.children[0].parentNode, svg);
+  assert.equal(svg.children[0].children[0].attributes.x, "-12");
+  assert.equal(svg.children[0].children[0].attributes.width, "64");
+  assert.equal(svg.children[0].children[0].style.getPropertyValue("stroke-width"), "2px");
+  assert.equal(svg.children[0].children[1].children[0].children[0].attributes.r, "7");
+
+  const staleConnectHandle = svg.children[0].children[1].children[0];
+  editor.workflowConnectEnabled = false;
+  editor.updateWorkflowSelectionOverlay();
+  assert.equal(svg.children.length, 1);
+  assert.equal(svg.children[0].children.length, 1);
+  editor.getDiagramPoint = () => {
+    throw new Error("Disabled connection handles must not start a gesture.");
+  };
+  staleConnectHandle.listeners.pointerdown({ button: 0 });
+  assert.equal(editor.pointerGesture, null);
+
+  editor.workflowConnectEnabled = true;
+  editor.updateWorkflowSelectionOverlay();
+  assert.equal(svg.children.length, 1);
+  assert.equal(svg.children[0].children[1].children.length, 8);
+
+  editor.setWorkflowSelectionPadding(6);
+  assert.equal(svg.children[0].children[0].attributes.x, "-6");
+  assert.equal(svg.children[0].children[0].attributes.width, "52");
+  assert.equal(svg.children[0].children[1].children[0].attributes.transform, "translate(-6,-6)");
+  editor.setWorkflowSelectionBorderWidth(4);
+  assert.equal(svg.children[0].children[0].style.getPropertyValue("stroke-width"), "4px");
+  editor.setWorkflowConnectHandleDiameter(20);
+  assert.equal(svg.children[0].children[1].children[0].children[0].attributes.r, "10");
+
+  editor.setWorkflowSelectionPadding(-1);
+  editor.setWorkflowSelectionBorderWidth("Infinity");
+  editor.setWorkflowConnectHandleDiameter(0);
+  assert.equal(editor.workflowSelectionPadding, 6);
+  assert.equal(editor.workflowSelectionBorderWidth, 4);
+  assert.equal(editor.workflowConnectHandleDiameter, 20);
+  assert.equal(geometryErrors.get("workflow-selection-padding-error").textContent,
+    "Enter a non-negative number of pixels.");
+  assert.equal(geometryErrors.get("workflow-selection-border-width-error").textContent,
+    "Enter a non-negative number of pixels.");
+  assert.equal(geometryErrors.get("workflow-connect-handle-diameter-error").textContent,
+    "Enter a positive number of pixels.");
 });
 
 test("replaces an existing selection frame instead of stacking another", async () => {
@@ -1925,6 +2538,62 @@ test("refreshes the Details inspector when an unlinked workflow node is selected
   assert.equal(inspectorRenders, 1);
 });
 
+test("dispatches a selected workflow node's name, Click Link, and target to the host", async () => {
+  const { parseWorkflowClickDirectives } = await loadWorkflowEditor();
+  const source = [
+    "flowchart LR",
+    '  start["Start"]',
+    '  details["Enter details"]',
+    '  click start href "specux://screen/home/screen.yml"',
+    '  click details href "specux://screen/home/screen.yml?placement=form"'
+  ].join("\n");
+  const { editor, state } = await createGraphEditor(source);
+  const node = {
+    classList: { add() {}, remove() {} }
+  };
+  const diagram = {
+    querySelectorAll(selector) {
+      if (selector === "g.node") return [node];
+      return [];
+    }
+  };
+  const calls = [];
+  editor.services = {
+    byId: () => diagram,
+    renderInspector() {},
+    onWorkflowNodeSelected: (selection) => { calls.push(selection); }
+  };
+  editor.getNodeId = () => "details";
+  editor.setNodeSelectionHighlight = () => {};
+  editor.renderGraphControls = () => {};
+  editor.updateWorkflowSelectionOverlay = () => {};
+  editor.linkWarnings = new Map();
+  editor.renderWorkflowWarnings = () => {};
+  editor.updateSpecSectionNavigation = () => {};
+  const parsed = parseWorkflowClickDirectives(source);
+
+  await editor.selectNode(
+    "details",
+    parsed.links.get("details"),
+    null,
+    parsed.clickLinks.get("details")
+  );
+
+  assert.equal(state.selectedWorkflowNodeId, "details");
+  assert.deepEqual(calls, [{
+    nodeId: "details",
+    name: "Enter details",
+    clickLink: "specux://screen/home/screen.yml?placement=form",
+    target: {
+      screenId: "home",
+      placementIds: ["form"],
+      stateId: "default"
+    },
+    workflowScreenIndex: 0,
+    workflowPath: state.activeWorkflowPath
+  }]);
+});
+
 test("refreshes the Details inspector after workflow validation completes", async () => {
   const { editor, state } = await createGraphEditor('flowchart TD\n  draft["Draft step"]');
   const status = {
@@ -1936,10 +2605,167 @@ test("refreshes the Details inspector after workflow validation completes", asyn
   editor.services.byId = () => status;
   editor.services.renderInspector = () => { inspectorRenders += 1; };
   editor.renderGraphControls = () => {};
-  editor.startPendingNodeLabelEdit = () => {};
-
   editor.clearDiagramValidationError(state.activeWorkflowPath);
 
   assert.equal(state.invalidWorkflowFiles.has(state.activeWorkflowPath), false);
   assert.equal(inspectorRenders, 1);
+});
+
+test("renders per-node spec toggles and automatic warning/error badges outside nodes", async () => {
+  const { editor } = await createGraphEditor('flowchart TD\n  step["Step"]');
+  editor.workflowNodeBadges = true;
+  editor.linkWarnings = new Map();
+  editor.linkErrors = new Set();
+  const specBadgeNodes = new Set(["step"]);
+  const toggles = [];
+  const refreshedNodes = [];
+  const specBadgeClicks = [];
+  const warningBadgeClicks = [];
+  editor.services.onWorkflowNodeSpecBadgeClick = (nodeInfo) =>
+    specBadgeClicks.push(nodeInfo);
+  editor.services.onWorkflowNodeWarningBadgeClick = (warningInfo) =>
+    warningBadgeClicks.push(warningInfo);
+  editor.isNodeSpecBadgeActive = (nodeId) => specBadgeNodes.has(nodeId);
+  editor.onNodeSpecBadgeToggle = (nodeId, active) => {
+    toggles.push([nodeId, active]);
+    if (active) specBadgeNodes.add(nodeId);
+    else specBadgeNodes.delete(nodeId);
+  };
+  editor.refreshWorkflowNodeBadges = (nodeId) => refreshedNodes.push(nodeId);
+
+  const createElement = (ownerDocument, tagName) => {
+    const attributes = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    return {
+      ownerDocument,
+      tagName,
+      attributes,
+      classes,
+      listeners,
+      children: [],
+      classList: {
+        add(...names) { names.forEach((name) => classes.add(name)); },
+        contains(name) { return classes.has(name); },
+        toggle(name, force) {
+          if (force === undefined) {
+            if (classes.has(name)) classes.delete(name);
+            else classes.add(name);
+          } else if (force) {
+            classes.add(name);
+          } else {
+            classes.delete(name);
+          }
+        }
+      },
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      getAttribute(name) { return attributes.get(name) || null; },
+      addEventListener(name, listener) { listeners.set(name, listener); },
+      append(...children) { this.children.push(...children); }
+    };
+  };
+  const ownerDocument = {
+    createElementNS(_namespace, tagName) {
+      return createElement(ownerDocument, tagName);
+    }
+  };
+  const createNode = () => {
+    const node = createElement(ownerDocument, "g");
+    const shape = createElement(ownerDocument, "rect");
+    shape.getBBox = () => ({ x: 10, y: 20, width: 100, height: 40 });
+    node.querySelector = () => shape;
+    return node;
+  };
+
+  const nodeWithoutSpec = createNode();
+  editor.renderWorkflowNodeBadges(nodeWithoutSpec, "no-spec", { screenId: "home" }, null);
+  assert.equal(nodeWithoutSpec.children.length, 0);
+
+  const node = createNode();
+  editor.renderWorkflowNodeBadges(node, "step", { screenId: "home" }, null);
+  const badgeGroup = node.children[0];
+  const specBadge = badgeGroup.children[0];
+  assert.equal(badgeGroup.getAttribute("transform"), "translate(90,-2)");
+  assert.equal(specBadge.getAttribute("role"), "button");
+  assert.equal(specBadge.getAttribute("aria-pressed"), "true");
+  assert.equal(badgeGroup.children.length, 1);
+
+  const clickEvent = {
+    preventDefault() {},
+    stopPropagation() {}
+  };
+  specBadge.listeners.get("click")(clickEvent);
+  assert.deepEqual(toggles, [["step", false]]);
+  assert.deepEqual(specBadgeClicks, [{
+    nodeId: "step",
+    nodeName: "Step",
+    workflowPath: "screens/home/workflows/main.mmd",
+    workflowScreenIndex: 0
+  }]);
+  assert.deepEqual(refreshedNodes, ["step"]);
+  assert.equal(specBadgeNodes.has("step"), false);
+
+  editor.linkWarnings = new Map([["invalid", "Invalid SpecUX click link."]]);
+  editor.linkErrors = new Set(["invalid"]);
+  editor.getWorkflowNodeDiagnostics = (nodeId) => nodeId === "invalid"
+    ? { warnings: ["First warning.", "Second warning."] }
+    : {};
+  const invalidNode = createNode();
+  editor.renderWorkflowNodeBadges(invalidNode, "invalid", null, null);
+  const errorBadge = invalidNode.children[0].children[0];
+  assert.equal(errorBadge.classes.has("is-error"), true);
+  assert.equal(errorBadge.classes.has("is-warning"), true);
+  assert.equal(errorBadge.getAttribute("role"), "button");
+  assert.equal(errorBadge.children[1].textContent, "1❌ 2⚠️");
+  errorBadge.listeners.get("click")(clickEvent);
+  assert.deepEqual(warningBadgeClicks, [{
+    nodeId: "invalid",
+    nodeName: "invalid",
+    workflowPath: "screens/home/workflows/main.mmd",
+    workflowScreenIndex: 0,
+    severity: "mixed",
+    errors: ["Invalid SpecUX click link."],
+    warnings: ["First warning.", "Second warning."],
+    warning: "First warning.\nSecond warning."
+  }]);
+
+  editor.linkWarnings.clear();
+  editor.linkErrors.clear();
+  editor.getWorkflowNodeDiagnostics = () => ({});
+  const unlinkedNode = createNode();
+  editor.renderWorkflowNodeBadges(unlinkedNode, "unlinked", null, null);
+  const warningBadge = unlinkedNode.children[0].children[0];
+  assert.equal(warningBadge.classes.has("is-warning"), true);
+  assert.equal(warningBadge.children[1].textContent, "1⚠️");
+  warningBadge.listeners.get("click")(clickEvent);
+  assert.deepEqual(warningBadgeClicks[1], {
+    nodeId: "unlinked",
+    nodeName: "unlinked",
+    workflowPath: "screens/home/workflows/main.mmd",
+    workflowScreenIndex: 0,
+    severity: "warning",
+    errors: [],
+    warnings: ['Workflow node "unlinked" has no SpecUX placement link.'],
+    warning: 'Workflow node "unlinked" has no SpecUX placement link.'
+  });
+
+  editor.workflowSpecLinks.set(editor.state.activeWorkflowPath, new Map([
+    ["linked", [{ filePath: "screens/home/specs/linked.md", source: "" }]]
+  ]));
+  editor.onNodeSpecBadgeToggle = null;
+  const linkedSpecClicks = [];
+  editor.services.onWorkflowNodeSpecBadgeClick = (nodeInfo) =>
+    linkedSpecClicks.push(nodeInfo);
+  const linkedNode = createNode();
+  editor.renderWorkflowNodeBadges(linkedNode, "linked", { screenId: "home" }, null);
+  const linkedSpecBadge = linkedNode.children[0].children[0];
+  assert.equal(linkedSpecBadge.getAttribute("aria-pressed"), null);
+  assert.equal(linkedSpecBadge.classes.has("is-active"), true);
+  linkedSpecBadge.listeners.get("click")(clickEvent);
+  assert.deepEqual(linkedSpecClicks, [{
+    nodeId: "linked",
+    nodeName: "linked",
+    workflowPath: "screens/home/workflows/main.mmd",
+    workflowScreenIndex: 0
+  }]);
 });

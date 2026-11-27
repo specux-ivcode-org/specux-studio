@@ -137,6 +137,8 @@ test("mounts the editable node spec source inside the main Screen preview", asyn
   };
   const editor = Object.create(SpecEditor.prototype);
   editor.state = state;
+  editor.sourceContainer = sourceContainer;
+  elements.delete("spec-source-container");
   editor.services = {
     validation,
     byId: (id) => elements.get(id),
@@ -246,7 +248,7 @@ test("Workflow-mode node double-click opens the node spec without changing mode"
     setAttribute() {},
     addEventListener: (name, handler) => listeners.set(name, handler)
   };
-  editor.configureLinkedWorkflowNode(node, "saveItem", null, null, []);
+  editor.configureLinkedWorkflowNode(node, "saveItem", null, null, null, []);
   let prevented = false;
   let stopped = false;
   listeners.get("dblclick")({

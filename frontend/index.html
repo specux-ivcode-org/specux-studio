@@ -392,7 +392,7 @@
             <label class="preview-state-label" for="preview-state-select">Screen State</label>
             <select class="preview-state-select" id="preview-state-select"></select>
           </div>
-          <div class="screen-selection-tools" role="group" aria-label="Canvas selection tools" data-overflow-group data-overflow-priority="2">
+          <div class="screen-selection-tools" role="group" aria-label="Selection type" data-overflow-group data-overflow-priority="2">
             <button
               class="screen-selection-tool-button"
               type="button"
@@ -418,6 +418,34 @@
                 <path d="M7 4.5v2m6-2v2m3 2h-2m2 5h-2m-7 2v-2m-3-3h2"></path>
               </svg>
             </button>
+          </div>
+          <div class="screen-selection-tools" role="group" aria-label="Canvas navigation" data-overflow-group data-overflow-priority="2">
+            <button
+              class="screen-selection-tool-button"
+              type="button"
+              data-pan-tool
+              aria-label="Pan"
+              title="Pan"
+              aria-pressed="false"
+            >Pan</button>
+          </div>
+          <div class="screen-selection-tools" role="group" aria-label="Placement actions" data-overflow-group data-overflow-priority="2">
+            <button
+              class="screen-selection-tool-button screen-action-toggle-button"
+              type="button"
+              data-canvas-action="move"
+              aria-label="Move placements"
+              title="Move placements"
+              aria-pressed="true"
+            >Move</button>
+            <button
+              class="screen-selection-tool-button screen-action-toggle-button"
+              type="button"
+              data-canvas-action="rotate"
+              aria-label="Rotate placements"
+              title="Rotate placements"
+              aria-pressed="true"
+            >Rotate</button>
           </div>
           <div class="screen-selection-tools" role="group" aria-label="Canvas resize mode" data-overflow-group data-overflow-priority="2">
             <button
@@ -723,11 +751,10 @@
         </div>
         <div class="workflow-graph-toolbar" id="workflow-graph-toolbar" hidden>
           <div class="workflow-graph-actions" role="group" aria-label="Workflow graph actions">
-            <button class="screen-view-button" id="workflow-add-node" type="button" aria-pressed="false">Add node</button>
-            <button class="screen-view-button" id="workflow-delete-node" type="button" disabled>Delete node</button>
-            <button class="screen-view-button" id="workflow-delete-edge" type="button" disabled>Delete edge</button>
+            <button class="screen-view-button" id="workflow-add-node" type="button" draggable="true" title="Drag onto the diagram to add a node" aria-pressed="false">Add node</button>
+            <button class="screen-view-button" id="workflow-delete-selected" type="button" disabled>Delete selected</button>
           </div>
-          <span class="workflow-graph-hint">Drag nodes to move; drag empty canvas to pan. Space+drag pans; scroll to zoom.</span>
+          <span class="workflow-graph-hint">Drag Add node onto the diagram to place it. Drag nodes to move; Space+drag pans; scroll to zoom.</span>
         </div>
         <div class="workflow-diagram" id="workflow-diagram" data-annotation-preview="workflow-diagram" aria-label="Mermaid workflow diagram"></div>
         <article

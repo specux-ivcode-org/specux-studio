@@ -17,6 +17,10 @@ import { ScreenAnnotationController } from "./browser/ScreenAnnotationController
 import { ScreenSelectionController } from "./browser/ScreenSelectionController.mjs";
 import { ScreenRulerController } from "./browser/ScreenRulerController.mjs";
 import { ScreenCanvasViewportController } from "./browser/ScreenCanvasViewportController.mjs";
+import {
+  applyScreenCanvasSelection,
+  updateScreenCanvasSelection
+} from "./browser/ScreenCanvasSelection.mjs";
 import { MaterialCanvasViewportController } from "./browser/MaterialCanvasViewportController.mjs";
 import { ScreenYamlEditor } from "./browser/ScreenYamlEditor.mjs";
 import { MaterialCanvas } from "./browser/MaterialCanvas.mjs";
@@ -458,6 +462,7 @@ const themeEditor = new ThemeEditor({
     hideEditorMessage,
     updateNavigationSelection,
     getInstanceAtPath,
+    getScreenCanvasRenderer: () => workspaceViewRenderer.screenCanvasRenderer,
     selectInstance,
     clearPreviewSelection: () => selectInstanceInPreview([]),
     renderThemeScreen,
@@ -647,7 +652,15 @@ const materialCanvas = new MaterialCanvas({
     get viewingTheme() { return viewingTheme; },
     get activeInstancePath() { return activeInstancePath; },
     get activeInstancePaths() { return activeInstancePaths; },
-    get scaleType() { return screenSelectionController?.scaleType || "xy"; }
+    get selectionTool() { return screenSelectionController?.activeSelectionTool; },
+    get panToolActive() { return screenSelectionController?.isPanActive ?? false; },
+    get moveEnabled() { return screenSelectionController?.moveEnabled ?? true; },
+    get rotationEnabled() { return screenSelectionController?.rotationEnabled ?? true; },
+    get selectionPadding() { return screenSelectionController?.selectionPadding ?? 0; },
+    get selectionBorderWidth() { return screenSelectionController?.selectionBorderWidth ?? 2; },
+    get scaleType() {
+      return screenSelectionController ? screenSelectionController.scaleType : "xy";
+    }
   },
   services: {
     document,
@@ -665,7 +678,8 @@ const screenMaterialRenderer = new ScreenMaterialRenderer({
     get materialFiles() { return materialFiles; },
     get isRenderOnly() { return isRenderOnly; },
     get viewingSpec() { return viewingSpec; },
-    get viewingWorkflow() { return viewingWorkflow; }
+    get viewingWorkflow() { return viewingWorkflow; },
+    get selectionTool() { return screenSelectionController?.activeSelectionTool; }
   },
   services: {
     document,
@@ -754,6 +768,8 @@ const screenAnnotationController = new ScreenAnnotationController({
   }
 });
 workflowEditor = new WorkflowEditor({
+  studioPanGestures: true,
+  workflowNodeBadges: true,
   state: {
     get screens() { return screens; },
     get activeScreenIndex() { return activeScreenIndex; },
@@ -809,6 +825,27 @@ workflowEditor = new WorkflowEditor({
     renderWorkflowEditor,
     returnToScreen: () => editorNavigation.selectScreenManually(activeScreenIndex),
     showWorkflowNode,
+    onWorkflowNodeSelected: ({ target, workflowScreenIndex, workflowPath }) =>
+      target
+        ? showWorkflowNode(target, workflowScreenIndex, workflowPath)
+        : null,
+    onWorkflowNodeSpecBadgeClick: ({ nodeId, workflowPath }) => {
+      const linkedSpecs = workflowEditor.workflowSpecLinks
+        .get(workflowPath)
+        ?.get(nodeId) || [];
+      Promise.resolve()
+        .then(() => workflowEditor.services.openWorkflowSpec(linkedSpecs, nodeId))
+        .catch((error) =>
+          showEditorMessage("Could not open linked behavior spec", error.message || String(error))
+        );
+    },
+    onWorkflowNodeWarningBadgeClick: ({ nodeName, errors, warnings }) => {
+      const messages = [
+        ...errors.map((message) => `Error: ${message}`),
+        ...warnings.map((message) => `Warning: ${message}`)
+      ];
+      showEditorMessage(`${nodeName} diagnostics`, messages.join("\n"));
+    },
     openWorkflowNodeSpec: (workflowPath, nodeId) =>
       specEditor.createForWorkflowNode(workflowPath, nodeId),
     closeWorkflowDockView: async () => {
@@ -865,10 +902,12 @@ const screenSelectionController = new ScreenSelectionController({
     openPlacementSpec: (path) => createSpecForInstance(path),
     openScreenSpec: () => createSpecForScreen(),
     showFatalError,
+    getContextMenuContext: getScreenCanvasContextMenuContext,
     openPlacementContextMenu: openScreenPlacementContextMenu,
     openBackgroundContextMenu: openScreenBackgroundContextMenu,
     closePlacementContextMenu: closeScreenPlacementContextMenu,
-    disableAnnotationMode: () => screenAnnotationController.setEnabled(false)
+    disableAnnotationMode: () => screenAnnotationController.setEnabled(false),
+    setPanToolActive: (isActive) => screenCanvasViewportController.setPanToolActive(isActive)
   }
 });
 const screenRulerController = new ScreenRulerController({
@@ -879,6 +918,8 @@ const screenCanvasViewportController = new ScreenCanvasViewportController({
   documentObject: document,
   windowObject: window,
   renderRulers: () => screenRulerController.render(),
+  onPanModifierChange: (isActive) =>
+    screenSelectionController.setPanModifierActive(isActive),
   isRenderOnly
 });
 const materialCanvasViewportController = new MaterialCanvasViewportController({
@@ -954,10 +995,19 @@ const inspectorRenderer = new InspectorRenderer({
     isWorkflowStartNode: (nodeId) => workflowEditor.isWorkflowStartNode(nodeId),
     updateWorkflowEdgeLabel: (edgeId, label) =>
       workflowEditor.updateWorkflowEdgeLabel(edgeId, label),
+    updateWorkflowEdgeType: (edgeId, type) =>
+      workflowEditor.updateWorkflowEdgeType(edgeId, type),
     updateWorkflowDescription: (description) =>
       workflowEditor.updateWorkflowDescription(description),
     updateWorkflowNodeLabel: (label) =>
       workflowEditor.updateSelectedWorkflowNodeLabel(label),
+    updateWorkflowNodeClickLink: (clickLink) =>
+      workflowEditor.updateWorkflowNodeClickLink(
+        selectedWorkflowNodeId,
+        clickLink
+      ),
+    updateWorkflowNodeShape: (shape) =>
+      workflowEditor.updateWorkflowNodeShape(selectedWorkflowNodeId, shape),
     updateWorkflowNodeScreen: (screenId) =>
       workflowEditor.updateSelectedWorkflowNodeScreen(screenId),
     updateWorkflowNodeState: (stateId) =>
@@ -1012,6 +1062,7 @@ const inspectorRenderer = new InspectorRenderer({
     assignPlacementLayer: (...args) => screenMaterialController.assignPlacementLayer(...args),
     groupPlacements: (...args) => screenMaterialController.group(...args),
     ungroupPlacement: (...args) => screenMaterialController.ungroup(...args),
+    getContextMenuContext: getScreenCanvasContextMenuContext,
     openScreenPlacementContextMenu,
     closeScreenPlacementContextMenu,
     selectInstance,
@@ -1124,7 +1175,7 @@ function openScreenPreview() {
 /** Hides the preview state controls for the current editor state. */
 function hidePreviewStateControls() {
   screenYamlEditor.hideControls();
-  if (!viewingSpec) byId("main").classList.remove("screen-editing");
+  if (!viewingSpec && !viewingTheme) byId("main").classList.remove("screen-editing");
 }
 
 /** Sets the screen yaml status from the supplied data. */
@@ -2062,15 +2113,8 @@ function getInstanceAtPath(screen, path) {
 
 /** Selects the instance in preview and updates the related editor state. */
 function selectInstanceInPreview(path) {
-  const selectedPaths = (Array.isArray(path?.[0]) ? path : [path])
-    .map((selectedPath) => JSON.stringify(selectedPath));
-  let selectedNode = null;
-  for (const node of byId("screen-preview").querySelectorAll(".material-instance")) {
-    const selected = selectedPaths.includes(node.dataset.instancePath);
-    node.classList.toggle("selected", selected);
-    if (selected) selectedNode = node;
-  }
-  return selectedNode;
+  const selectedPaths = Array.isArray(path?.[0]) ? path : [path];
+  return applyScreenCanvasSelection(byId("screen-preview"), selectedPaths);
 }
 
 /** Renders the screen from the current editor data. */
@@ -2141,14 +2185,19 @@ async function renderThemeScreen(index) {
   await workspaceViewRenderer.renderScreen(index, { preserveTheme: true });
   screenSelectionController.setScreen(screens[index]);
   hidePreviewStateControls();
+  screenCanvasViewportController.fitAll();
 }
 
 /** Renders the theme material from the current editor data. */
 function renderThemeMaterial(filePath) {
   const material = materialFiles.get(filePath);
   if (!material) throw new Error(`Material file "${filePath}" is not available.`);
-  materialFileEditor.renderPreview(material);
-  byId("screen-preview").classList.add("theme-material-preview");
+  workspaceViewRenderer.renderThemeMaterialPreview(material);
+  const frame = byId("screen-preview").querySelector(
+    ":scope > .form-content > .material-frame"
+  );
+  if (frame) screenCanvasViewportController.fitOnTargets([frame]);
+  else screenCanvasViewportController.resetCamera();
 }
 
 /** Resolves the spec reference against the current project state. */
@@ -2462,7 +2511,9 @@ function restoreWorkflowNodeSpecEditorHost() {
   const preview = byId("screen-preview");
   preview.classList.remove("workflow-node-spec-main-active");
   byId("main").classList.remove("workflow-node-spec-main-active");
-  byId("spec-editor-panel").append(byId("spec-source-container"));
+  const sourceContainer =
+    byId("spec-source-container") || specEditor.sourceContainer;
+  if (sourceContainer) byId("spec-editor-panel").append(sourceContainer);
   byId("workflow-linked-back").hidden = true;
 }
 
@@ -2559,23 +2610,9 @@ function updateScreenDomContext(screen) {
 
 /** Copies the selected instance paths and refreshes their canvas controls. */
 function updateSelectedInstancePaths(path, options) {
-  const selectedPath = Array.isArray(path) ? path : [];
-  if (Array.isArray(options.paths)) {
-    activeInstancePaths = options.paths
-      .filter((candidate) => Array.isArray(candidate) && candidate.length)
-      .map((candidate) => [...candidate]);
-    activeInstancePath = activeInstancePaths.at(-1) || [];
-  } else if (options.toggle && selectedPath.length) {
-    const existingIndex = activeInstancePaths.findIndex((candidate) =>
-      sameInstancePath(candidate, selectedPath)
-    );
-    if (existingIndex >= 0) activeInstancePaths.splice(existingIndex, 1);
-    else activeInstancePaths.push([...selectedPath]);
-    activeInstancePath = activeInstancePaths.at(-1) || [];
-  } else {
-    activeInstancePath = [...selectedPath];
-    activeInstancePaths = selectedPath.length ? [[...selectedPath]] : [];
-  }
+  const selection = updateScreenCanvasSelection(activeInstancePaths, path, options);
+  activeInstancePath = selection.activeInstancePath;
+  activeInstancePaths = selection.activeInstancePaths;
 }
 
 /** Clears the spec selection view and resets its associated state. */
@@ -2593,7 +2630,8 @@ function clearSpecSelectionView() {
   workflowSpecReturnContext = null;
   byId("main").classList.remove("spec-editing");
   byId("spec-editor-panel").hidden = true;
-  byId("spec-source").oninput = null;
+  const sourceEditor = byId("spec-source") || specEditor.sourceEditor;
+  if (sourceEditor) sourceEditor.oninput = null;
 }
 
 /** Selects the instance and updates the related editor state. */
@@ -2624,22 +2662,22 @@ function selectInstances(paths) {
 }
 
 /** Updates the screen placement menu for the current editor state. */
-function prepareScreenPlacementMenu(placement, selectedCount = activeInstancePaths.length) {
+function prepareScreenPlacementMenu(placement, selectedPaths = activeInstancePaths) {
   const groupButton = byId("screen-placement-context-group");
   const ungroupButton = byId("screen-placement-context-ungroup");
   const copyButton = byId("screen-placement-context-copy-url");
   const themeButton = byId("screen-placement-context-theme");
   const placements = screens[activeScreenIndex]?.data?.materials || [];
   const isDefaultState = getActivePreviewStateId(screens[activeScreenIndex]?.data) === "default";
-  const canGroupSelection = canGroupScreenPlacements(placements, activeInstancePaths);
-  groupButton.hidden = !isDefaultState || activeInstancePaths.length < 2;
+  const canGroupSelection = canGroupScreenPlacements(placements, selectedPaths);
+  groupButton.hidden = !isDefaultState || selectedPaths.length < 2;
   groupButton.disabled = !canGroupSelection;
   groupButton.title = canGroupSelection
     ? ""
     : "Select at least two sibling placements from the same layer to group them.";
   ungroupButton.hidden = !isDefaultState || !isScreenGroup(placement);
   copyButton.hidden = false;
-  copyButton.disabled = selectedCount > 1;
+  copyButton.disabled = selectedPaths.length > 1;
   copyButton.title = copyButton.disabled ? "Select one placement to copy its URL." : "";
   themeButton.hidden = false;
   return true;
@@ -2680,37 +2718,52 @@ function positionScreenPlacementMenu(event) {
 }
 
 /** Checks whether the selected placement can open its context menu. */
-function canOpenPlacementContextMenu(path) {
+function canOpenPlacementContextMenu(context) {
+  const screen = context?.screen;
+  const path = context?.target?.kind === "placement" ? context.target.path : null;
   return !isRenderOnly && !viewingWorkflow && !viewingTheme && !viewingSpec &&
-    Array.isArray(path) && path.length > 0;
+    Array.isArray(path) && path.length > 0 &&
+    screen?.id === screens[activeScreenIndex]?.id &&
+    context.stateId === getActivePreviewStateId(screen.data);
+}
+
+/** Creates the host context for a Screen placement or background menu. */
+function getScreenCanvasContextMenuContext(event, path, element = null) {
+  return workspaceViewRenderer.screenCanvasRenderer.getContextMenuContext(
+    event,
+    path,
+    activeInstancePaths,
+    element
+  );
 }
 
 /** Checks whether the supplied instance path is in the current selection. */
-function isPlacementSelected(path) {
-  return activeInstancePaths.some((selectedPath) => sameInstancePath(selectedPath, path));
+function isPlacementSelected(path, selectedPaths = activeInstancePaths) {
+  return selectedPaths.some((selectedPath) => sameInstancePath(selectedPath, path));
 }
 
 /** Opens the screen placement context menu in the editor. */
-function openScreenPlacementContextMenu(event, path) {
-  if (!canOpenPlacementContextMenu(path)) return;
-  const screen = screens[activeScreenIndex];
-  const selectedCount = activeInstancePaths.length;
-  const selectedCopyPath = selectedCount === 1 ? [...activeInstancePaths[0]] : null;
+function openScreenPlacementContextMenu(context) {
+  if (!canOpenPlacementContextMenu(context)) return;
+  const { event, screen, target, selection } = context;
+  const path = target.path;
+  const selectedPaths = selection.paths;
+  const selectedCopyPath = selectedPaths.length === 1 ? [...selectedPaths[0]] : null;
   event.preventDefault();
   const selectedGroupPath = getSelectedGroupAncestorPath(
     screen?.data?.materials,
-    activeInstancePaths,
+    selectedPaths,
     path
   );
   const contextPath = selectedGroupPath || path;
   const placement = getInstanceAtPath(screen, contextPath);
   if (!placement) return;
-  if (!isPlacementSelected(contextPath)) {
+  if (!isPlacementSelected(contextPath, selectedPaths)) {
     selectInstance(contextPath, placement.src || null);
   }
   screenPlacementMenuTarget = [...contextPath];
   screenPlacementCopyTarget = selectedCopyPath || [...contextPath];
-  if (!prepareScreenPlacementMenu(placement, selectedCount)) {
+  if (!prepareScreenPlacementMenu(placement, selectedPaths)) {
     closeScreenPlacementContextMenu();
     return;
   }
@@ -2718,9 +2771,10 @@ function openScreenPlacementContextMenu(event, path) {
 }
 
 /** Opens the Theme entry menu on an empty Screen background. */
-function openScreenBackgroundContextMenu(event) {
+function openScreenBackgroundContextMenu(context) {
+  const { event, screen } = context;
   if (isRenderOnly || viewingWorkflow || viewingTheme || viewingSpec ||
-      !screens[activeScreenIndex]) return;
+      !screen || screen.id !== screens[activeScreenIndex]?.id) return;
   event.preventDefault();
   screenPlacementMenuTarget = null;
   screenPlacementCopyTarget = null;
@@ -3280,6 +3334,17 @@ const editorEventController = new EditorEventController({
       return false;
     },
     renderScreenRulers: () => screenRulerController.render(),
+    setCanvasPanModifierActive: (isActive) => {
+      const workflowCanvasAccepted =
+        workflowEditor.setWorkflowPanModifierActive(isActive);
+      const screenCanvasAccepted =
+        screenCanvasViewportController.setPanModifierActive(isActive);
+      const materialCanvasAccepted =
+        materialCanvasViewportController.setPanModifierActive(isActive);
+      return workflowCanvasAccepted || screenCanvasAccepted || materialCanvasAccepted;
+    },
+    setCanvasModifierSelectionActive: (isActive) =>
+      materialCanvas.setModifierSelectionActive(isActive),
     showFatalError,
     showEditorMessage,
     isRenderOnly,

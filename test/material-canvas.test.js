@@ -44,8 +44,11 @@ function createElement(tagName) {
       children.push(child);
       child.parentElement = this;
     },
-    addEventListener(type, callback) {
-      listeners.set(type, callback);
+    addEventListener(type, callback, options) {
+      const key = type === "click" && (options === true || options?.capture)
+        ? `${type}:capture`
+        : type;
+      listeners.set(key, callback);
     },
     setAttribute(name, value) {
       attributes.set(name, value);
@@ -109,11 +112,19 @@ function createPointerEvent({ pointerId = 1, clientX, clientY, target, path } = 
 
 /** Creates a DOM document stub for source-rendering tests. */
 function createDocument() {
+  const listeners = new Map();
   return {
     createElement,
     createElementNS(_namespace, tagName) {
       return createElement(tagName);
-    }
+    },
+    addEventListener(type, callback) {
+      listeners.set(type, callback);
+    },
+    removeEventListener(type, callback) {
+      if (listeners.get(type) === callback) listeners.delete(type);
+    },
+    listeners
   };
 }
 
@@ -122,7 +133,8 @@ async function createHarness(
   scaleType = "xy",
   viewingWorkflow = false,
   viewingTheme = false,
-  viewingSpec = false
+  viewingSpec = false,
+  allowViewModeInteractions = false
 ) {
   const content = createElement("div");
   content.offsetWidth = 1000;
@@ -131,6 +143,7 @@ async function createHarness(
   const host = createElement("div");
   host.offsetWidth = 100;
   host.offsetHeight = 60;
+  const documentObject = createDocument();
   const instance = {
     id: "card",
     type: "text",
@@ -142,9 +155,16 @@ async function createHarness(
   const calls = { edited: 0, selected: 0, inspector: 0 };
   const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
   const canvas = new MaterialCanvas({
-    state: { isRenderOnly: false, viewingWorkflow, viewingTheme, viewingSpec, scaleType },
+    state: {
+      isRenderOnly: false,
+      viewingWorkflow,
+      viewingTheme,
+      viewingSpec,
+      allowViewModeInteractions,
+      scaleType
+    },
     services: {
-      document: createDocument(),
+      document: documentObject,
       markEdited() { calls.edited += 1; },
       renderInspector() { calls.inspector += 1; },
       selectInstance() { calls.selected += 1; }
@@ -152,7 +172,7 @@ async function createHarness(
   });
   const screen = { file: "screens/home/screen.yml" };
   const frame = canvas.createFrame(host, instance, 0, content, screen);
-  return { canvas, content, frame, host, instance, calls, screen };
+  return { canvas, content, frame, host, instance, calls, documentObject, screen };
 }
 
 /** Creates connected canvas frames for multi-selection interaction tests. */
@@ -189,6 +209,558 @@ async function createMultiHarness(scaleType = "xy") {
   });
   return { canvas, content, frames, placements, calls };
 }
+
+/** Screen hosts share selection-path updates and selected-host rendering. */
+test("Screen canvas selection helpers normalize paths and mark selected hosts", async () => {
+  const {
+    applyScreenCanvasSelection,
+    updateScreenCanvasSelection
+  } = await import("../frontend/browser/ScreenCanvasSelection.mjs");
+  let selection = updateScreenCanvasSelection([], [0], { toggle: true });
+  assert.deepEqual(selection, {
+    activeInstancePath: [0],
+    activeInstancePaths: [[0]]
+  });
+  selection = updateScreenCanvasSelection(selection.activeInstancePaths, [1], { toggle: true });
+  assert.deepEqual(selection.activeInstancePaths, [[0], [1]]);
+  selection = updateScreenCanvasSelection(selection.activeInstancePaths, [0], { toggle: true });
+  assert.deepEqual(selection, {
+    activeInstancePath: [1],
+    activeInstancePaths: [[1]]
+  });
+  selection = updateScreenCanvasSelection([], [], { paths: [[2], [], null] });
+  assert.deepEqual(selection, {
+    activeInstancePath: [2],
+    activeInstancePaths: [[2]]
+  });
+
+  const hosts = [
+    { dataset: { instancePath: "[1]" }, classList: { toggle(_name, selected) { this.selected = selected; } } },
+    { dataset: { instancePath: "[2]" }, classList: { toggle(_name, selected) { this.selected = selected; } } }
+  ];
+  assert.equal(applyScreenCanvasSelection({ querySelectorAll: () => hosts }, [[2]]), hosts[1]);
+  assert.equal(hosts[0].classList.selected, false);
+  assert.equal(hosts[1].classList.selected, true);
+});
+
+/** A group pointer gesture selects its placement through the shared canvas callback. */
+test("selects a group through its pointer gesture", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const { updateScreenCanvasSelection } = await import(
+    "../frontend/browser/ScreenCanvasSelection.mjs"
+  );
+  const state = {
+    isRenderOnly: false,
+    scaleType: "xy",
+    activeInstancePath: [],
+    activeInstancePaths: []
+  };
+  const group = {
+    id: "save-cancel",
+    type: "group",
+    position: { x: 20, y: 30 },
+    size: { width: 325, height: 50 },
+    children: []
+  };
+  const canvas = new MaterialCanvas({
+    state,
+    services: {
+      document: createDocument(),
+      markEdited() {},
+      renderInspector() {},
+      selectInstance(path, _source, options) {
+        Object.assign(state, updateScreenCanvasSelection(
+          state.activeInstancePaths,
+          path,
+          options
+        ));
+      }
+    }
+  });
+  const content = createElement("div");
+  content.offsetWidth = 1000;
+  content.offsetHeight = 800;
+  content.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 });
+  const frame = canvas.createFrame(
+    createElement("div"),
+    group,
+    0,
+    content,
+    { file: "screens/home/screen.yml", data: { materials: [group] } },
+    [0]
+  );
+  frame.classList.contains = (name) => frame.className.split(/\s+/).includes(name);
+  const target = createElement("div");
+  target.classList.contains = () => false;
+  target.closest = () => null;
+  frame.listeners.get("pointerdown")(createPointerEvent({
+    clientX: 40,
+    clientY: 50,
+    target,
+    path: [target, frame]
+  }));
+
+  assert.deepEqual(state.activeInstancePath, [0]);
+  assert.deepEqual(state.activeInstancePaths, [[0]]);
+  assert.equal(frame._materialGesture.mode, "move");
+});
+
+/** A group can be dragged from an interactive child while preserving stationary clicks. */
+test("moves a group from an interactive child without consuming a stationary click", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const group = {
+    id: "save-cancel",
+    type: "group",
+    position: { x: 20, y: 30 },
+    size: { width: 325, height: 50 },
+    children: []
+  };
+  const content = createElement("div");
+  content.offsetWidth = 1000;
+  content.offsetHeight = 800;
+  content.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 });
+  const documentObject = createDocument();
+  const selections = [];
+  const state = { isRenderOnly: false, scaleType: "xy" };
+  const canvas = new MaterialCanvas({
+    state,
+    services: {
+      document: documentObject,
+      markEdited() {},
+      renderInspector() {},
+      selectInstance(path) {
+        selections.push([...path]);
+        state.activeInstancePath = [...path];
+        state.activeInstancePaths = [[...path]];
+      }
+    }
+  });
+  const frame = canvas.createFrame(
+    createElement("div"),
+    group,
+    0,
+    content,
+    { file: "screens/home/screen.yml", data: { materials: [group] } },
+    [0]
+  );
+  frame.classList.contains = (name) => frame.className.split(/\s+/).includes(name);
+  const button = createElement("button");
+  button.matches = () => true;
+  button.closest = () => null;
+  button.classList.contains = () => false;
+  let pointerDownPrevented = false;
+  let pointerDownStopped = false;
+  const pointerDown = createPointerEvent({
+    clientX: 40,
+    clientY: 50,
+    target: button,
+    path: [button, frame]
+  });
+  pointerDown.preventDefault = () => { pointerDownPrevented = true; };
+  pointerDown.stopPropagation = () => { pointerDownStopped = true; };
+  frame.listeners.get("pointerdown")(pointerDown);
+
+  assert.equal(pointerDownPrevented, false);
+  assert.equal(pointerDownStopped, false);
+  assert.equal(frame._materialGesture, undefined);
+  assert.deepEqual(selections, []);
+  pointerDown.composedPath = () => [];
+
+  documentObject.listeners.get("pointerup")({
+    type: "pointerup",
+    pointerId: 1
+  });
+  let stationaryClickPrevented = false;
+  let stationaryClickStopped = false;
+  const clickEvent = {
+    target: button,
+    composedPath() { return [button, frame]; },
+    preventDefault() { stationaryClickPrevented = true; },
+    stopPropagation() { stationaryClickStopped = true; }
+  };
+  frame.listeners.get("click:capture")(clickEvent);
+  frame.listeners.get("click")(clickEvent);
+  assert.equal(stationaryClickPrevented, false);
+  assert.equal(stationaryClickStopped, false);
+  assert.deepEqual(selections, [[0]]);
+
+  const dragStart = createPointerEvent({
+    pointerId: 2,
+    clientX: 40,
+    clientY: 50,
+    target: button,
+    path: [button, frame]
+  });
+  frame.listeners.get("pointerdown")(dragStart);
+  dragStart.composedPath = () => [];
+  documentObject.listeners.get("pointermove")(createPointerEvent({
+    pointerId: 2,
+    clientX: 50,
+    clientY: 60,
+    target: button,
+    path: [button, frame]
+  }));
+  assert.deepEqual(group.position, { x: 30, y: 40 });
+  assert.equal(frame._suppressNextClick, true);
+
+  let clickPrevented = false;
+  let clickStopped = false;
+  frame.listeners.get("click:capture")({
+    preventDefault() { clickPrevented = true; },
+    stopPropagation() { clickStopped = true; }
+  });
+  assert.equal(clickPrevented, true);
+  assert.equal(clickStopped, true);
+  assert.equal(frame._suppressNextClick, false);
+  frame.listeners.get("pointerup")({
+    type: "pointerup",
+    pointerId: 2
+  });
+});
+
+/** An interactive child click selects its outer group without consuming the click. */
+test("selects an outer group after an interactive child click", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const selections = [];
+  const canvas = new MaterialCanvas({
+    state: { isRenderOnly: false, scaleType: "xy" },
+    services: {
+      document: createDocument(),
+      markEdited() {},
+      renderInspector() {},
+      selectInstance(path) { selections.push([...path]); }
+    }
+  });
+  const content = createElement("div");
+  content.offsetWidth = 1000;
+  content.offsetHeight = 800;
+  content.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 });
+  const group = {
+    id: "save-cancel",
+    type: "group",
+    position: { x: 20, y: 30 },
+    size: { width: 360, height: 52 },
+    children: []
+  };
+  const frame = canvas.createFrame(
+    createElement("div"),
+    group,
+    0,
+    content,
+    { file: "screens/home/screen.yml", data: { materials: [group] } },
+    [0]
+  );
+  frame.classList.contains = (name) => frame.className.split(/\s+/).includes(name);
+  const target = createElement("button");
+  target.classList.contains = () => false;
+  target.matches = () => true;
+  let defaultPrevented = false;
+  let propagationStopped = false;
+  frame.listeners.get("click")({
+    target,
+    composedPath: () => [target, frame],
+    preventDefault() { defaultPrevented = true; },
+    stopPropagation() { propagationStopped = true; }
+  });
+
+  assert.deepEqual(selections, [[0]]);
+  assert.equal(defaultPrevented, false);
+  assert.equal(propagationStopped, false);
+});
+
+/** An inactive selection tool does not select a group through its interactive child. */
+test("does not select a group through an interactive child when Select is off", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const selections = [];
+  const canvas = new MaterialCanvas({
+    state: { isRenderOnly: false, scaleType: "xy", selectionTool: null },
+    services: {
+      document: createDocument(),
+      markEdited() {},
+      renderInspector() {},
+      selectInstance(path) { selections.push([...path]); }
+    }
+  });
+  const frame = createElement("div");
+  frame.className = "material-group-frame";
+  frame.classList.contains = (name) => name === "material-group-frame";
+  const target = createElement("button");
+  target.matches = () => true;
+  canvas.handleGroupClick({
+    target,
+    composedPath: () => [target, frame]
+  }, frame, [0]);
+
+  assert.deepEqual(selections, []);
+});
+
+/** A group remains selectable even when dragging placements is disabled. */
+test("selects a group on click while Move is disabled", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const selections = [];
+  const canvas = new MaterialCanvas({
+    state: {
+      isRenderOnly: false,
+      selectionTool: "select",
+      moveEnabled: false
+    },
+    services: {
+      document: createDocument(),
+      markEdited() {},
+      renderInspector() {},
+      selectInstance(path) { selections.push([...path]); }
+    }
+  });
+  const frame = createElement("div");
+  frame.className = "material-group-frame";
+  frame.classList.contains = (name) => name === "material-group-frame";
+  frame.dataset.materialSrc = "group.yml";
+
+  canvas.handleGroupClick({
+    target: frame,
+    composedPath: () => [frame]
+  }, frame, [0]);
+
+  assert.deepEqual(selections, [[0]]);
+});
+
+/** A standalone placement remains selectable by click when Move is disabled. */
+test("selects a standalone Material on click while Move is disabled", async () => {
+  const { canvas, frame, calls } = await createHarness();
+  canvas.state.moveEnabled = false;
+  canvas.state.selectionTool = "select";
+
+  frame.listeners.get("click")({
+    button: 0,
+    ctrlKey: false,
+    target: frame
+  });
+
+  assert.equal(calls.selected, 1);
+});
+
+test("Multi-select toggles a standalone placement without Ctrl-click", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const selections = [];
+  const canvas = new MaterialCanvas({
+    state: {
+      selectionTool: "multi-select",
+      moveEnabled: true,
+      activeInstancePaths: []
+    },
+    services: {
+      document: createDocument(),
+      markEdited() {},
+      renderInspector() {},
+      selectInstance(path, source, options) {
+        selections.push({ path, source, options });
+      }
+    }
+  });
+  const content = createElement("div");
+  content.offsetWidth = 1000;
+  content.offsetHeight = 800;
+  const host = createElement("div");
+  const instance = {
+    type: "text",
+    position: { x: 10, y: 20 },
+    size: { width: 100, height: 60 },
+    rotation: 0
+  };
+  const frame = canvas.createFrame(
+    host,
+    instance,
+    0,
+    content,
+    { file: "screens/home/screen.yml" }
+  );
+
+  frame.listeners.get("click")({
+    button: 0,
+    ctrlKey: false,
+    target: frame
+  });
+
+  assert.deepEqual(selections, [{
+    path: [0],
+    source: null,
+    options: { toggle: true }
+  }]);
+});
+
+test("Ctrl-click selection follows host modifier state instead of the click event", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const createCanvas = (modifierSelectionActive, ctrlKey) => {
+    const selections = [];
+    const canvas = new MaterialCanvas({
+      state: {
+        selectionTool: "select",
+        moveEnabled: false
+      },
+      services: {
+        document: createDocument(),
+        markEdited() {},
+        renderInspector() {},
+        selectInstance(path, source, options) {
+          selections.push({ path, source, options });
+        }
+      }
+    });
+    const content = createElement("div");
+    content.offsetWidth = 1000;
+    content.offsetHeight = 800;
+    const frame = canvas.createFrame(
+      createElement("div"),
+      {
+        type: "text",
+        position: { x: 10, y: 20 },
+        size: { width: 100, height: 60 },
+        rotation: 0
+      },
+      0,
+      content,
+      { file: "screens/home/screen.yml" }
+    );
+    canvas.setModifierSelectionActive(modifierSelectionActive);
+    frame.listeners.get("click")({
+      button: 0,
+      ctrlKey,
+      target: frame
+    });
+    return selections;
+  };
+
+  assert.deepEqual(createCanvas(false, true)[0].options, { toggle: false });
+  assert.deepEqual(createCanvas(true, false)[0].options, { toggle: true });
+});
+
+/** An interactive placement stays selectable when Move is disabled and keeps its click. */
+test("selects a standalone interactive placement on pointerdown while Move is disabled", async () => {
+  const { canvas, documentObject, frame, host, calls } = await createHarness();
+  canvas.state.moveEnabled = false;
+  canvas.state.selectionTool = "select";
+  const button = createElement("button");
+  button.matches = () => true;
+  const pointerDown = createPointerEvent({
+    clientX: 40,
+    clientY: 50,
+    target: button,
+    path: [button, host, frame]
+  });
+  host.listeners.get("pointerdown")(pointerDown);
+
+  assert.equal(calls.selected, 1);
+  assert.equal(frame._pendingInteractiveMove, undefined);
+  documentObject.listeners.get("pointerup")?.({ pointerId: 1 });
+  let clickPrevented = false;
+  let clickStopped = false;
+  const clickEvent = {
+    button: 0,
+    target: button,
+    composedPath() { return [button, host, frame]; },
+    preventDefault() { clickPrevented = true; },
+    stopPropagation() { clickStopped = true; }
+  };
+  frame.listeners.get("click:capture")(clickEvent);
+  frame.listeners.get("click")(clickEvent);
+  assert.equal(calls.selected, 1);
+  assert.equal(clickPrevented, false);
+  assert.equal(clickStopped, false);
+});
+
+/** A Button remains clickable while its standalone placement can be selected and moved. */
+test("selects and moves a standalone interactive placement without consuming its click", async () => {
+  const clickHarness = await createHarness();
+  const {
+    canvas: clickCanvas,
+    documentObject: clickDocument,
+    frame: clickFrame,
+    host: clickHost,
+    calls: clickCalls
+  } = clickHarness;
+  clickCanvas.state.moveEnabled = true;
+  clickCanvas.state.selectionTool = "select";
+  const clickTarget = createElement("button");
+  clickTarget.matches = () => true;
+  const pointerDown = createPointerEvent({
+    clientX: 40,
+    clientY: 50,
+    target: clickTarget,
+    path: [clickTarget, clickHost, clickFrame]
+  });
+  let pointerDownPrevented = false;
+  let pointerDownStopped = false;
+  pointerDown.preventDefault = () => { pointerDownPrevented = true; };
+  pointerDown.stopPropagation = () => { pointerDownStopped = true; };
+  clickHost.listeners.get("pointerdown")(pointerDown);
+
+  assert.equal(clickCalls.selected, 1);
+  assert.equal(pointerDownPrevented, false);
+  assert.equal(pointerDownStopped, false);
+  clickCanvas.state.activeInstancePath = [0];
+  clickCanvas.state.activeInstancePaths = [[0]];
+  clickDocument.listeners.get("pointerup")({ pointerId: 1 });
+  let clickPrevented = false;
+  let clickStopped = false;
+  const clickEvent = {
+    button: 0,
+    target: clickTarget,
+    composedPath() { return [clickTarget, clickHost, clickFrame]; },
+    preventDefault() { clickPrevented = true; },
+    stopPropagation() { clickStopped = true; }
+  };
+  clickFrame.listeners.get("click:capture")(clickEvent);
+  clickFrame.listeners.get("click")(clickEvent);
+  assert.equal(clickPrevented, false);
+  assert.equal(clickStopped, false);
+  assert.equal(clickCalls.selected, 1);
+
+  const dragHarness = await createHarness();
+  const {
+    canvas: dragCanvas,
+    documentObject: dragDocument,
+    frame: dragFrame,
+    host: dragHost,
+    instance,
+    calls: dragCalls
+  } = dragHarness;
+  dragCanvas.state.moveEnabled = true;
+  dragCanvas.state.selectionTool = "select";
+  const dragTarget = createElement("button");
+  dragTarget.matches = () => true;
+  const dragStart = createPointerEvent({
+    pointerId: 2,
+    clientX: 40,
+    clientY: 50,
+    target: dragTarget,
+    path: [dragTarget, dragHost, dragFrame]
+  });
+  dragHost.listeners.get("pointerdown")(dragStart);
+  dragCanvas.state.activeInstancePath = [0];
+  dragCanvas.state.activeInstancePaths = [[0]];
+  assert.equal(dragFrame._pendingInteractiveMove.pointerId, 2);
+  dragDocument.listeners.get("pointermove")(createPointerEvent({
+    pointerId: 2,
+    clientX: 50,
+    clientY: 60,
+    target: dragTarget,
+    path: [dragTarget, dragHost, dragFrame]
+  }));
+
+  assert.equal(dragCalls.selected, 1);
+  assert.deepEqual(instance.position, { x: 20, y: 30 });
+  assert.equal(dragFrame._suppressNextClick, true);
+  let dragClickPrevented = false;
+  let dragClickStopped = false;
+  dragFrame.listeners.get("click:capture")({
+    preventDefault() { dragClickPrevented = true; },
+    stopPropagation() { dragClickStopped = true; }
+  });
+  assert.equal(dragClickPrevented, true);
+  assert.equal(dragClickStopped, true);
+  assert.equal(dragFrame._suppressNextClick, false);
+  dragFrame.listeners.get("pointerup")({ type: "pointerup", pointerId: 2 });
+});
 
 /** Checks the moved placement position and its persisted geometry. */
 test("moves a selected material in canvas coordinates and persists its position", async () => {
@@ -229,6 +801,15 @@ test("workflow preview does not create selection or transform controls", async (
   assert.equal(frame.listeners.has("pointerup"), false);
   assert.equal(host.listeners.has("pointerdown"), false);
   assert.equal(host.listeners.has("click"), false);
+});
+
+/** Workbench Workflow presets keep production Material interactions available. */
+test("Workflow preset can keep Material editing interactions enabled in the workbench", async () => {
+  const { frame, host } = await createHarness("xy", true, false, false, true);
+
+  assert.ok(frame.querySelectorAll(".material-control").length > 0);
+  assert.equal(host.listeners.has("pointerdown"), true);
+  assert.equal(frame.listeners.has("pointermove"), true);
 });
 
 /** Behavior spec preview rendering omits placement selection and transform affordances. */
@@ -390,6 +971,157 @@ test("transform resize saves scale factors without changing placement dimensions
   assert.deepEqual(instance.size, { width: 100, height: 60 });
   assert.deepEqual(instance.scale, { x: 1.2, y: 1 });
   assert.equal(frame.style.transform, "rotate(0deg) scale(1.2, 1)");
+});
+
+/** X/Y resizing mirrors across the fixed edge while retaining positive dimensions. */
+test("X/Y resize mirrors placements when a handle crosses its anchor", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const canvas = new MaterialCanvas({ state: {}, services: {} });
+  const transform = {
+    position: { x: 10, y: 20 },
+    size: { width: 100, height: 60 },
+    rotation: 0,
+    scale: { x: 1, y: 1 },
+    affine: { a: 1, b: 0, c: 0, d: 1 },
+    isGroup: false
+  };
+  const gesture = {
+    direction: "e",
+    startPosition: { x: 10, y: 20 },
+    startSize: { width: 100, height: 60 },
+    startScale: { x: 1, y: 1 },
+    startPlacementMatrix: { a: 1, b: 0, c: 0, d: 1 },
+    scaleType: "xy",
+    isGroup: false,
+    groupGeometry: []
+  };
+
+  canvas.resizeTransform(transform, gesture, { x: -120, y: 0 });
+
+  assert.deepEqual(transform.size, { width: 24, height: 60 });
+  assert.deepEqual(transform.scale, { x: -1, y: 1 });
+  assert.deepEqual(transform.position, { x: -14, y: 20 });
+});
+
+/** Transform resizing permits signed scales but clamps their magnitude away from zero. */
+test("transform resize mirrors across an anchor without changing declared dimensions", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const canvas = new MaterialCanvas({ state: {}, services: {} });
+  const transform = {
+    position: { x: 10, y: 20 },
+    size: { width: 100, height: 60 },
+    rotation: 0,
+    scale: { x: 1, y: 1 },
+    affine: { a: 1, b: 0, c: 0, d: 1 },
+    isGroup: false
+  };
+  const gesture = {
+    direction: "e",
+    startPosition: { x: 10, y: 20 },
+    startSize: { width: 100, height: 60 },
+    startScale: { x: 1, y: 1 },
+    startPlacementMatrix: { a: 1, b: 0, c: 0, d: 1 },
+    scaleType: "transform",
+    isGroup: false,
+    groupGeometry: []
+  };
+
+  canvas.resizeTransform(transform, gesture, { x: -120, y: 0 });
+
+  assert.deepEqual(transform.size, { width: 100, height: 60 });
+  assert.deepEqual(transform.scale, { x: -0.24, y: 1 });
+  assert.deepEqual(transform.position, { x: -52, y: 20 });
+});
+
+/** Positive scaling clamps dimensions at their positive minimum and keeps the top-left origin fixed. */
+test("positive Material resize cannot cross its top-left anchor", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const canvas = new MaterialCanvas({ state: { scaleType: "positive" }, services: {} });
+  const transform = {
+    position: { x: 10, y: 20 },
+    size: { width: 100, height: 60 },
+    rotation: 0,
+    scale: { x: 1, y: 1 },
+    affine: { a: 1, b: 0, c: 0, d: 1 },
+    isGroup: false
+  };
+  const gesture = {
+    direction: "e",
+    startPosition: { x: 10, y: 20 },
+    startSize: { width: 100, height: 60 },
+    startScale: { x: 1, y: 1 },
+    startPlacementMatrix: { a: 1, b: 0, c: 0, d: 1 },
+    scaleType: "positive",
+    isGroup: false,
+    groupGeometry: []
+  };
+
+  canvas.resizeTransform(transform, gesture, { x: -120, y: 0 });
+
+  assert.deepEqual(transform.size, { width: 24, height: 60 });
+  assert.deepEqual(transform.scale, { x: 1, y: 1 });
+  assert.deepEqual(transform.position, { x: 10, y: 20 });
+
+  const frame = {};
+  canvas.beginGesture(
+    { transform: { isGroup: false }, frame },
+    { button: 0 },
+    "resize",
+    "w"
+  );
+  assert.equal(frame._materialGesture, undefined);
+});
+
+/** A disabled selection or resize mode cannot start the corresponding canvas gesture. */
+test("selection, Move, Rotate, and resize modes gate Material gestures", async () => {
+  const { MaterialCanvas } = await import("../frontend/browser/MaterialCanvas.mjs");
+  const gesture = { button: 0, composedPath: () => [] };
+  const noTool = new MaterialCanvas({
+    state: { selectionTool: null, scaleType: "xy" },
+    services: {}
+  });
+  const panTool = new MaterialCanvas({
+    state: { selectionTool: "pan", scaleType: "xy" },
+    services: {}
+  });
+  const resizeOff = new MaterialCanvas({
+    state: { selectionTool: "select", scaleType: null },
+    services: {}
+  });
+  const moveOff = new MaterialCanvas({
+    state: { selectionTool: "select", moveEnabled: false, scaleType: "xy" },
+    services: {}
+  });
+  const rotateOff = new MaterialCanvas({
+    state: { selectionTool: "select", rotationEnabled: false, scaleType: "xy" },
+    services: {}
+  });
+  let panGroupSelections = 0;
+  const panOn = new MaterialCanvas({
+    state: { selectionTool: "select", panToolActive: true, scaleType: "xy" },
+    services: { selectInstance: () => { panGroupSelections += 1; } }
+  });
+
+  assert.equal(noTool.canBeginGesture(gesture, "move"), false);
+  assert.equal(noTool.canBeginGesture(gesture, "resize"), false);
+  assert.equal(panTool.canBeginGesture(gesture, "resize"), false);
+  assert.equal(resizeOff.canBeginGesture(gesture, "move"), true);
+  assert.equal(resizeOff.canBeginGesture(gesture, "resize"), false);
+  assert.equal(moveOff.canBeginGesture(gesture, "move"), false);
+  assert.equal(moveOff.canBeginGesture(gesture, "rotate"), true);
+  assert.equal(moveOff.canBeginGesture(gesture, "resize"), true);
+  assert.equal(rotateOff.canBeginGesture(gesture, "move"), true);
+  assert.equal(rotateOff.canBeginGesture(gesture, "rotate"), false);
+  assert.equal(rotateOff.canBeginGesture(gesture, "resize"), true);
+  assert.equal(panOn.canBeginGesture(gesture, "move"), false);
+  assert.equal(panOn.canBeginGesture(gesture, "rotate"), false);
+  assert.equal(panOn.canBeginGesture(gesture, "resize"), false);
+  panOn.handleGroupClick(
+    { composedPath: () => [{ classList: { contains: () => false } }] },
+    { dataset: {} },
+    ["placement"]
+  );
+  assert.equal(panGroupSelections, 0);
 });
 
 /** Exercises preview resizing and checks the updated dimensions and saved source. */
@@ -559,6 +1291,47 @@ test("sizes selection outlines to transformed bounds without transforming them",
   assert.equal(frame.querySelector(".material-rotate-control").style.top, "25px");
 });
 
+/** Selection padding expands bounds, while border width changes only the outline stroke. */
+test("selection padding and border width update outlines and handle alignment", async () => {
+  const { canvas, frame } = await createHarness();
+
+  assert.equal(frame.selectionOutline.selectionRect.style.strokeWidth, "2px");
+  assert.equal(frame.selectionOutline.style.left, "0px");
+  assert.equal(frame.selectionOutline.style.top, "0px");
+  assert.equal(frame.selectionOutline.style.width, "100px");
+  assert.equal(frame.selectionOutline.style.height, "60px");
+
+  canvas.state.selectionPadding = 10;
+  canvas.updateSelectionOutline(frame);
+
+  assert.equal(frame.selectionOutline.style.left, "-10px");
+  assert.equal(frame.selectionOutline.style.top, "-10px");
+  assert.equal(frame.selectionOutline.style.width, "120px");
+  assert.equal(frame.selectionOutline.style.height, "80px");
+  const southeastHandle = frame.querySelectorAll(".material-resize-control")
+    .find((handle) => handle.dataset.resizeDirection === "se");
+  assert.equal(southeastHandle.style.left, "105px");
+  assert.equal(southeastHandle.style.top, "65px");
+
+  canvas.state.selectionBorderWidth = 5;
+  canvas.updateSelectionOutline(frame);
+  assert.equal(frame.selectionOutline.selectionRect.style.strokeWidth, "5px");
+
+  canvas.state.selectionBorderWidth = 0;
+  canvas.updateSelectionOutline(frame);
+  assert.equal(frame.selectionOutline.selectionRect.style.strokeWidth, "0px");
+  assert.equal(frame.selectionOutline.style.width, "120px");
+  assert.equal(frame.selectionOutline.style.height, "80px");
+  assert.equal(southeastHandle.style.left, "105px");
+  assert.equal(southeastHandle.style.top, "65px");
+
+  canvas.state.selectionBorderWidth = -1;
+  assert.throws(
+    () => canvas.updateSelectionOutline(frame),
+    /Selection border width must be a non-negative finite number/
+  );
+});
+
 /** Group X/Y resizing saves child geometry, whereas transform resizing saves group scale. */
 test("X/Y resizing a group persists descendant geometry while transform resizing persists scale", async () => {
 
@@ -710,6 +1483,8 @@ test("keeps grouped Material placements from being transformed independently", a
 
   assert.equal(groupFrame.querySelectorAll(".material-resize-control").length, 8);
   assert.equal(groupFrame.querySelector(".material-rotate-control") !== null, true);
+  assert.ok(groupFrame.selectionOutline);
+  assert.ok(childFrame.selectionOutline);
   assert.equal(childFrame.querySelectorAll(".material-resize-control").length, 0);
   assert.equal(Boolean(childFrame.querySelector(".material-rotate-control")), false);
   assert.equal(childHost.listeners.has("pointerdown"), false);

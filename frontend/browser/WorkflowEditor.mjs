@@ -9,14 +9,20 @@ import {
   removeWorkflowPlacementTarget,
   renameWorkflowNode,
   serializeWorkflowGraph,
+  setWorkflowEdgeType,
+  setWorkflowNodeShape,
   setWorkflowNodeTarget,
   syncWorkflowRootClass
 } from "./WorkflowGraphModel.mjs";
 import { routeWorkflowEdges } from "./WorkflowEdgeRouter.mjs";
+import { WorkflowCanvasModel } from "./WorkflowCanvasModel.mjs";
 
 const WORKFLOW_TARGET_DRAG_TYPE = "application/x-specux-workflow-target";
+const WORKFLOW_NODE_DRAG_TYPE = "application/x-specux-workflow-node";
 const WORKFLOW_HEADER_DELIMITER = /^\s*---\s*$/;
 const WORKFLOW_NODE_SELECTION_PADDING = 12;
+const WORKFLOW_GRAPH_TARGET_SELECTOR =
+  "g.node, .flowchart-link, .workflow-edge-hit-target, .edgeLabel, .workflow-connect-handle";
 
 /** Returns the workflow header's description, when present. */
 export function getWorkflowHeaderDescription(source) {
@@ -350,7 +356,9 @@ export function collectWorkflowSpecLinks(documents, workflowPath) {
 /** Parses the workflow click directives into structured editor data. */
 export function parseWorkflowClickDirectives(source) {
   const links = new Map();
+  const clickLinks = new Map();
   const warnings = new Map();
+  const errors = new Set();
   const seenNodeIds = new Set();
   const diagramLines = [];
   for (const [index, line] of source.split(/\r?\n/).entries()) {
@@ -374,16 +382,19 @@ export function parseWorkflowClickDirectives(source) {
         nodeId,
         `Workflow node "${nodeId}" has more than one SpecUX click directive.`
       );
+      errors.add(nodeId);
       continue;
     }
     seenNodeIds.add(nodeId);
+    clickLinks.set(nodeId, match[2]);
     try {
       links.set(nodeId, parseWorkflowLink(match[2]));
     } catch (error) {
       warnings.set(nodeId, error.message || String(error));
+      errors.add(nodeId);
     }
   }
-  return { diagramSource: diagramLines.join("\n"), links, warnings };
+  return { diagramSource: diagramLines.join("\n"), links, clickLinks, warnings, errors };
 }
 
 /** Rewrites a linked workflow-node reference while preserving its Markdown link text. */
@@ -487,9 +498,22 @@ function findWorkflowTokenLocation(source, token) {
 export class WorkflowEditor {
 
   /** Stores the injected collaborators and initializes the instance state. */
-  constructor({ state, services }) {
+  constructor({
+    state,
+    services,
+    studioPanGestures = false,
+    workflowNodeBadges = false,
+    isNodeSpecBadgeActive = () => false,
+    onNodeSpecBadgeToggle = null,
+    getWorkflowNodeDiagnostics = () => ({})
+  }) {
     this.state = state;
     this.services = services;
+    this.studioPanGestures = Boolean(studioPanGestures);
+    this.workflowNodeBadges = Boolean(workflowNodeBadges);
+    this.isNodeSpecBadgeActive = isNodeSpecBadgeActive;
+    this.onNodeSpecBadgeToggle = onNodeSpecBadgeToggle;
+    this.getWorkflowNodeDiagnostics = getWorkflowNodeDiagnostics;
     this.mermaidPromise = null;
     this.fileVersions = new Map();
     this.diagramId = 0;
@@ -502,32 +526,73 @@ export class WorkflowEditor {
     this.specNodeWarnings = [];
     this.workflowTargetWarning = null;
     this.linkWarnings = new Map();
+    this.linkErrors = new Set();
+    this.workflowLinks = new Map();
     this.selectedWorkflowEdgeId = null;
     this.addNodePending = false;
-    this.pendingNodeLabelEditId = null;
-    this.workflowPositions = new Map();
+    this.workflowNodeDropPreview = null;
+    this.workflowCanvasModel = new WorkflowCanvasModel("");
+    this.workflowPositions = this.workflowCanvasModel.positions;
     this.workflowPositionsNeedReset = false;
     this.workflowSpecLinks = new Map();
     this.workflowCamera = null;
     this.workflowCameraZoom = 1;
-    this.workflowSpacePressed = false;
     this.placementPicking = false;
     this.pointerGesture = null;
+    this.workflowMoveEnabled = true;
+    this.workflowConnectEnabled = true;
+    this.workflowPanEnabled = false;
+    this.workflowPanModifierActive = false;
+    this.workflowSelectionPadding = WORKFLOW_NODE_SELECTION_PADDING;
+    this.workflowSelectionBorderWidth = 2;
+    this.workflowConnectHandleDiameter = 14;
+    this.workflowSelectionPaddingInvalid = false;
+    this.workflowSelectionBorderWidthInvalid = false;
+    this.workflowConnectHandleDiameterInvalid = false;
     this.suppressedDiagramClick = null;
     this.graphWarning = null;
     this.inlineLabelEditor = null;
-    services.byId("workflow-add-node")?.addEventListener?.("click", () => {
+    const addNodeButton = services.byId("workflow-add-node");
+    addNodeButton?.addEventListener?.("click", () => {
+      if (this.isWorkflowPanModeActive()) return;
       this.addNodePending = !this.addNodePending;
       this.renderGraphControls();
       services.byId("workflow-status").textContent = this.addNodePending
         ? "Click or drag on an empty area of the diagram to place a node."
         : "";
     });
-    services.byId("workflow-delete-node")?.addEventListener?.("click", () =>
-      this.deleteSelectedNode()
+    addNodeButton?.addEventListener?.("dragstart", (event) => {
+      if (!this.isGraphEditingEnabled() || this.isWorkflowPanModeActive() ||
+          !event.dataTransfer) {
+        event.preventDefault();
+        return;
+      }
+      event.dataTransfer.setData(WORKFLOW_NODE_DRAG_TYPE, "New step");
+      event.dataTransfer.effectAllowed = "copy";
+    });
+    addNodeButton?.addEventListener?.("dragend", () =>
+      this.clearWorkflowNodeDropPreview()
     );
-    services.byId("workflow-delete-edge")?.addEventListener?.("click", () =>
-      this.deleteSelectedEdge()
+    services.byId("workflow-move-toggle")?.addEventListener?.("click", () =>
+      this.setWorkflowMoveEnabled(!this.workflowMoveEnabled)
+    );
+    services.byId("workflow-connect-toggle")?.addEventListener?.("click", () =>
+      this.setWorkflowConnectEnabled(!this.workflowConnectEnabled)
+    );
+    services.byId("workflow-pan-toggle")?.addEventListener?.("click", () =>
+      this.setWorkflowPanEnabled(!this.workflowPanEnabled)
+    );
+    services.byId("workflow-selection-padding")?.addEventListener?.("input", (event) =>
+      this.setWorkflowSelectionPadding(event.target.value)
+    );
+    services.byId("workflow-selection-border-width")?.addEventListener?.("input", (event) =>
+      this.setWorkflowSelectionBorderWidth(event.target.value)
+    );
+    services.byId("workflow-connect-handle-diameter")?.addEventListener?.("input", (event) =>
+      this.setWorkflowConnectHandleDiameter(event.target.value)
+    );
+    services.byId("workflow-delete-selected")?.addEventListener?.("click", () =>
+      this.deleteSelectedWorkflowItem()
     );
     services.byId("screen-preview")?.addEventListener?.("click", (event) =>
       this.handlePlacementPickingClick(event),
@@ -537,6 +602,14 @@ export class WorkflowEditor {
       this.handleDiagramClick(event)
     );
     const diagram = services.byId("workflow-diagram");
+    diagram?.addEventListener?.("click", (event) => {
+      this.services.onWorkflowCanvasClick?.(this.getCanvasClickContext(event));
+    }, true);
+    diagram?.addEventListener?.("click", (event) => {
+      if (!this.isWorkflowPanModeActive()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
     diagram?.addEventListener?.("pointerdown", (event) =>
       this.startWorkflowCanvasGesture(event), true
     );
@@ -552,13 +625,6 @@ export class WorkflowEditor {
     diagram?.addEventListener?.("wheel", (event) => this.zoomWorkflowCanvas(event), {
       passive: false
     });
-    const documentObject = diagram?.ownerDocument;
-    documentObject?.addEventListener?.("keydown", (event) =>
-      this.handleWorkflowKeyDown(event), true
-    );
-    documentObject?.addEventListener?.("keyup", (event) =>
-      this.handleWorkflowSpaceKey(event, false), true
-    );
     services.byId("workflow-canvas-zoom-out")?.addEventListener?.("click", () =>
       this.zoomWorkflowCanvasBy(1.1)
     );
@@ -569,14 +635,14 @@ export class WorkflowEditor {
       this.resetWorkflowCamera()
     );
     services.byId("workflow-diagram")?.addEventListener?.("dragover", (event) => {
+      if (this.handleWorkflowNodeDragOver(event)) return;
       if (!this.isGraphEditingEnabled() ||
-          !Array.from(event.dataTransfer?.types || []).includes(WORKFLOW_TARGET_DRAG_TYPE)) {
-        return;
-      }
+          !Array.from(event.dataTransfer?.types || []).includes(WORKFLOW_TARGET_DRAG_TYPE)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "link";
     });
     services.byId("workflow-diagram")?.addEventListener?.("drop", (event) => {
+      if (this.handleWorkflowNodeDrop(event)) return;
       if (!this.isGraphEditingEnabled() ||
           !Array.from(event.dataTransfer?.types || []).includes(WORKFLOW_TARGET_DRAG_TYPE)) {
         return;
@@ -588,19 +654,17 @@ export class WorkflowEditor {
         WORKFLOW_TARGET_DRAG_TYPE
       ));
     });
+    services.byId("workflow-diagram")?.addEventListener?.("dragleave", (event) => {
+      if (!event.currentTarget?.contains?.(event.relatedTarget)) {
+        this.clearWorkflowNodeDropPreview();
+      }
+    });
     services.byId("workflow-panel-diagram")?.addEventListener?.("click", () =>
       this.setPanelMode("diagram")
     );
     services.byId("workflow-panel-source")?.addEventListener?.("click", () =>
       this.setPanelMode("source")
     );
-    for (const mode of ["split", "diagram"]) {
-      services.byId(`workflow-view-${mode}`)?.addEventListener?.("click", () => {
-        requestAnimationFrame(() => requestAnimationFrame(() =>
-          this.updateSpecLinkPositions()
-        ));
-      });
-    }
     services.byId("workflow-spec-section-previous")?.addEventListener?.("click", () =>
       this.moveSpecReference(-1)
     );
@@ -642,7 +706,8 @@ export class WorkflowEditor {
     if (changedWorkflow) {
       this.setWorkflowPlacementPicking(false, false);
       this.cancelWorkflowPointerGesture();
-      this.workflowPositions.clear();
+      this.workflowCanvasModel.clearPositions();
+      this.workflowCanvasModel?.setSource(source);
       this.workflowPositionsNeedReset = false;
       this.workflowCamera = null;
       this.workflowCameraZoom = 1;
@@ -655,7 +720,6 @@ export class WorkflowEditor {
       state.selectedWorkflowNodeId = null;
       this.selectedWorkflowEdgeId = null;
       this.addNodePending = false;
-      this.pendingNodeLabelEditId = null;
       this.activeSpecPreview = null;
       this.updateSpecSectionNavigation();
     }
@@ -691,18 +755,33 @@ export class WorkflowEditor {
     const source = state.workflowSources.get(filePath) || "";
     const graph = parseWorkflowGraph(source);
     const readOnly = this.isWorkflowGraphReadOnly(panel);
-    toolbar.hidden = readOnly || !services.byId("workflow-source").hidden;
+    const diagramVisible = services.byId("workflow-source").hidden;
+    toolbar.hidden = readOnly || !diagramVisible;
     this.graphWarning = !graph.editable
       ? `Visual workflow editing is unavailable: ${graph.reason} Use Source view to edit this workflow.`
       : null;
     const editable = !readOnly && graph.editable &&
       !state.invalidWorkflowFiles.has(filePath) && !state.isSaving;
-    services.byId("workflow-diagram")?.classList.toggle(
-      "workflow-add-node-armed", editable && this.addNodePending
-    );
+    this.updateWorkflowToolClasses(editable);
     this.updateGraphControlButtons(addNodeButton, editable);
+    this.updateWorkflowSelectionControls(editable && diagramVisible);
     this.updateWorkflowSelectionOverlay(editable);
     this.renderWorkflowWarnings();
+    services.renderWorkflowProperties?.();
+  }
+
+  /** Applies transient workflow tool classes to the diagram. */
+  updateWorkflowToolClasses(editable) {
+    const diagram = this.services.byId("workflow-diagram");
+    diagram?.classList.toggle(
+      "workflow-add-node-armed", editable && this.addNodePending
+    );
+    diagram?.classList.toggle(
+      "workflow-move-disabled", editable && this.workflowMoveEnabled === false
+    );
+    diagram?.classList.toggle(
+      "pan-ready", this.isWorkflowPanModeActive()
+    );
   }
 
   /** Checks whether the workflow panel is a view-only context. */
@@ -714,14 +793,196 @@ export class WorkflowEditor {
 
   /** Updates enabled states and selection state for graph action buttons. */
   updateGraphControlButtons(addNodeButton, editable) {
-    addNodeButton.disabled = !editable;
+    addNodeButton.disabled = !editable || this.isWorkflowPanModeActive();
     addNodeButton.setAttribute("aria-pressed", String(this.addNodePending));
     addNodeButton.classList.toggle("active", this.addNodePending);
-    this.services.byId("workflow-delete-node").disabled =
-      !editable || !this.state.selectedWorkflowNodeId ||
-      this.isWorkflowStartNode(this.state.selectedWorkflowNodeId);
-    this.services.byId("workflow-delete-edge").disabled =
-      !editable || !this.selectedWorkflowEdgeId;
+    const diagramVisible =
+      this.services.byId("workflow-source")?.hidden !== false;
+    const diagramEditable = editable && diagramVisible;
+    const moveEnabled = this.workflowMoveEnabled !== false;
+    const moveButton = this.services.byId("workflow-move-toggle");
+    if (moveButton) {
+      moveButton.disabled = !diagramEditable;
+      moveButton.setAttribute?.("aria-pressed", String(moveEnabled));
+      moveButton.classList?.toggle("active", moveEnabled);
+    }
+    const connectEnabled = this.workflowConnectEnabled !== false;
+    const connectButton = this.services.byId("workflow-connect-toggle");
+    if (connectButton) {
+      connectButton.disabled = !diagramEditable;
+      connectButton.setAttribute?.("aria-pressed", String(connectEnabled));
+      connectButton.classList?.toggle("active", connectEnabled);
+    }
+    const panButton = this.services.byId("workflow-pan-toggle");
+    if (panButton) {
+      panButton.disabled = !this.state.viewingWorkflow || !diagramVisible;
+      panButton.setAttribute?.("aria-pressed", String(this.workflowPanEnabled));
+      panButton.classList?.toggle("active", this.workflowPanEnabled);
+    }
+    const selectedNodeId = this.state.selectedWorkflowNodeId;
+    const canDeleteSelectedNode = selectedNodeId &&
+      !this.isWorkflowStartNode(selectedNodeId);
+    this.services.byId("workflow-delete-selected").disabled =
+      !editable || (!canDeleteSelectedNode && !this.selectedWorkflowEdgeId);
+  }
+
+  /** Enables or disables node dragging without affecting node selection. */
+  setWorkflowMoveEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next === (this.workflowMoveEnabled !== false)) return;
+    this.workflowMoveEnabled = next;
+    if (!next && this.pointerGesture?.type === "move") {
+      this.cancelWorkflowPointerGesture();
+    }
+    this.renderGraphControls();
+  }
+
+  /** Enables or disables connection handles and edge-creation gestures. */
+  setWorkflowConnectEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next === (this.workflowConnectEnabled !== false)) return;
+    this.workflowConnectEnabled = next;
+    if (!next && this.pointerGesture?.type === "connect") {
+      this.cancelWorkflowPointerGesture();
+    }
+    this.renderGraphControls();
+  }
+
+  /** Enables viewport panning without changing the current graph selection. */
+  setWorkflowPanEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.workflowPanEnabled) return;
+    this.workflowPanEnabled = next;
+    if (next) {
+      this.addNodePending = false;
+      if (this.pointerGesture && this.pointerGesture.type !== "pan") {
+        this.cancelWorkflowPointerGesture();
+      }
+    } else if (!this.isWorkflowPanModeActive() && this.pointerGesture?.type === "pan") {
+      this.cancelWorkflowPointerGesture();
+    }
+    this.renderGraphControls();
+  }
+
+  /** Applies Studio's temporary Space-pan modifier without changing the workbench toggle. */
+  setWorkflowPanModifierActive(active) {
+    if (!this.studioPanGestures) return false;
+    if (!active) return this.clearWorkflowPanModifier();
+    if (!this.canActivateStudioWorkflowPan()) return false;
+    if (this.workflowPanModifierActive) return true;
+    this.workflowPanModifierActive = true;
+    this.prepareWorkflowForStudioPan();
+    this.renderGraphControls();
+    return true;
+  }
+
+  /** Clears the temporary modifier without changing the explicit Pan toggle. */
+  clearWorkflowPanModifier() {
+    if (!this.workflowPanModifierActive) return true;
+    this.workflowPanModifierActive = false;
+    this.renderGraphControls();
+    return true;
+  }
+
+  /** Checks whether the editable Workflow diagram is the visible Studio canvas. */
+  canActivateStudioWorkflowPan() {
+    const diagram = this.services.byId("workflow-diagram");
+    return Boolean(
+      this.state.viewingWorkflow && !this.state.viewingSpec && diagram &&
+      !diagram.hidden && this.services.byId("workflow-source")?.hidden !== false
+    );
+  }
+
+  /** Stops a conflicting gesture when Space temporarily takes over the canvas. */
+  prepareWorkflowForStudioPan() {
+    if (this.pointerGesture && this.pointerGesture.type !== "pan") {
+      this.cancelWorkflowPointerGesture();
+    } else if (this.pointerGesture?.pending) {
+      this.pointerGesture.pending = false;
+      this.pointerGesture.diagram.classList.add("is-panning");
+    }
+  }
+
+  /** Returns whether pan mode is explicitly enabled or temporarily activated by Studio. */
+  isWorkflowPanModeActive() {
+    return this.workflowPanEnabled ||
+      (this.studioPanGestures && this.workflowPanModifierActive);
+  }
+
+  /** Applies disabled and validation states to workbench selection settings. */
+  updateWorkflowSelectionControls(editable) {
+    const controls = [
+      ["workflow-selection-padding", this.workflowSelectionPaddingInvalid],
+      ["workflow-selection-border-width", this.workflowSelectionBorderWidthInvalid],
+      ["workflow-connect-handle-diameter", this.workflowConnectHandleDiameterInvalid]
+    ];
+    for (const [id, invalid] of controls) {
+      const input = this.services.byId(id);
+      if (!input) continue;
+      input.disabled = !editable;
+      input.setAttribute?.("aria-invalid", String(invalid));
+    }
+  }
+
+  /** Updates a geometry input's accessible validation message. */
+  updateWorkflowGeometrySettingFeedback(inputId, errorId, invalid, message) {
+    this.services.byId(inputId)?.setAttribute?.("aria-invalid", String(invalid));
+    const error = this.services.byId(errorId);
+    if (error) error.textContent = invalid ? message : "";
+  }
+
+  /** Sets non-negative canvas-pixel spacing around selected workflow nodes. */
+  setWorkflowSelectionPadding(value) {
+    const rawValue = String(value).trim();
+    const padding = Number(rawValue);
+    this.workflowSelectionPaddingInvalid = rawValue === "" ||
+      !Number.isFinite(padding) || padding < 0;
+    this.updateWorkflowGeometrySettingFeedback(
+      "workflow-selection-padding",
+      "workflow-selection-padding-error",
+      this.workflowSelectionPaddingInvalid,
+      "Enter a non-negative number of pixels."
+    );
+    if (this.workflowSelectionPaddingInvalid ||
+        padding === this.workflowSelectionPadding) return;
+    this.workflowSelectionPadding = padding;
+    this.updateWorkflowSelectionOverlay();
+  }
+
+  /** Sets non-negative screen-pixel thickness for the selection frame. */
+  setWorkflowSelectionBorderWidth(value) {
+    const rawValue = String(value).trim();
+    const borderWidth = Number(rawValue);
+    this.workflowSelectionBorderWidthInvalid = rawValue === "" ||
+      !Number.isFinite(borderWidth) || borderWidth < 0;
+    this.updateWorkflowGeometrySettingFeedback(
+      "workflow-selection-border-width",
+      "workflow-selection-border-width-error",
+      this.workflowSelectionBorderWidthInvalid,
+      "Enter a non-negative number of pixels."
+    );
+    if (this.workflowSelectionBorderWidthInvalid ||
+        borderWidth === this.workflowSelectionBorderWidth) return;
+    this.workflowSelectionBorderWidth = borderWidth;
+    this.updateWorkflowSelectionOverlay();
+  }
+
+  /** Sets a positive canvas-pixel diameter for workflow connection handles. */
+  setWorkflowConnectHandleDiameter(value) {
+    const rawValue = String(value).trim();
+    const diameter = Number(rawValue);
+    this.workflowConnectHandleDiameterInvalid = rawValue === "" ||
+      !Number.isFinite(diameter) || diameter <= 0;
+    this.updateWorkflowGeometrySettingFeedback(
+      "workflow-connect-handle-diameter",
+      "workflow-connect-handle-diameter-error",
+      this.workflowConnectHandleDiameterInvalid,
+      "Enter a positive number of pixels."
+    );
+    if (this.workflowConnectHandleDiameterInvalid ||
+        diameter === this.workflowConnectHandleDiameter) return;
+    this.workflowConnectHandleDiameter = diameter;
+    this.updateWorkflowSelectionOverlay();
   }
 
   /** Returns whether the active workflow can accept a graph mutation. */
@@ -796,10 +1057,7 @@ export class WorkflowEditor {
       this.showGraphWarning(targetError);
       return false;
     }
-    const nodeIds = new Set(graph.nodes.map((node) => node.id));
-    for (const nodeId of this.workflowPositions.keys()) {
-      if (!nodeIds.has(nodeId)) this.workflowPositions.delete(nodeId);
-    }
+    this.workflowCanvasModel?.setGraph(graph);
     this.state.selectedWorkflowNodeId = graph.nodes.some((node) =>
       node.id === this.state.selectedWorkflowNodeId
     ) ? this.state.selectedWorkflowNodeId : null;
@@ -821,6 +1079,7 @@ export class WorkflowEditor {
 
   /** Handles a click fallback for Add node when no pointer gesture is active. */
   handleDiagramClick(event) {
+    if (this.isWorkflowPanModeActive()) return;
     if (event.target.closest?.(
       "g.node, .flowchart-link, .workflow-edge-hit-target, .edgeLabel, input, button, textarea, select, [contenteditable=true]"
     )) return;
@@ -834,8 +1093,112 @@ export class WorkflowEditor {
     if (this.state.viewingWorkflow) this.clearWorkflowSelection();
   }
 
+  /** Returns the live Workflow preview root and its rendered Mermaid SVG. */
+  getDomContext() {
+    const hostElement = this.services.byId?.("workflow-diagram") || null;
+    const contentElement = hostElement?.querySelector?.("svg") || null;
+    return { hostElement, contentElement };
+  }
+
+  /** Binds optional host pointer handlers and returns an unsubscribe function. */
+  bindHostPointerEvents({ pointerdown, pointermove, pointerleave }) {
+    const { hostElement } = this.getDomContext();
+    if (!hostElement?.addEventListener) {
+      throw new Error("The Workflow canvas preview host is unavailable.");
+    }
+    const handlers = [
+      ["pointerdown", pointerdown, true],
+      ["pointermove", pointermove, false],
+      ["pointerleave", pointerleave, false]
+    ].filter(([, handler]) => typeof handler === "function");
+    for (const [type, handler, capture] of handlers) {
+      hostElement.addEventListener(type, handler, capture);
+    }
+    return () => {
+      for (const [type, handler, capture] of handlers) {
+        hostElement.removeEventListener(type, handler, capture);
+      }
+    };
+  }
+
+  /** Returns rendered Workflow DOM elements beneath a pointer, scoped to the canvas. */
+  getHitTestContextAtPoint(clientX, clientY) {
+    const { hostElement, contentElement } = this.getDomContext();
+    if (!hostElement?.getBoundingClientRect || !hostElement.contains) {
+      throw new Error("The Workflow canvas preview host is unavailable.");
+    }
+    const documentObject = this.services.document || hostElement.ownerDocument;
+    if (!documentObject) throw new Error("The Workflow canvas document is unavailable.");
+    const targets = documentObject.elementsFromPoint
+      ? documentObject.elementsFromPoint(clientX, clientY)
+      : [documentObject.elementFromPoint?.(clientX, clientY)].filter(Boolean);
+    return {
+      hostElement,
+      contentElement,
+      bounds: hostElement.getBoundingClientRect(),
+      targets: targets.filter((target) => hostElement.contains(target))
+    };
+  }
+
+  /**
+   * Returns live DOM, selected IDs, pointer coordinates, and a node/edge/background target.
+   * Node targets include their stable ID and optional spec or diagnostic badge type.
+   */
+  getCanvasClickContext(event) {
+    if (!event || typeof event !== "object") {
+      throw new TypeError("A native Workflow canvas click event is required.");
+    }
+    const { hostElement, contentElement } = this.getDomContext();
+    return {
+      event,
+      dom: { hostElement, contentElement },
+      target: this.getWorkflowCanvasClickTarget(event, hostElement),
+      selection: {
+        nodeId: this.state.selectedWorkflowNodeId || null,
+        edgeId: this.selectedWorkflowEdgeId || null
+      },
+      pointer: {
+        clientX: event.clientX,
+        clientY: event.clientY
+      }
+    };
+  }
+
+  /** Resolves a click to a stable graph identity without hiding its live SVG element. */
+  getWorkflowCanvasClickTarget(event, hostElement) {
+    const clickedElement = event.target?.nodeType === 1
+      ? event.target
+      : event.target?.parentElement;
+    const candidate = clickedElement?.closest?.(
+      ".workflow-node-spec-badge, .workflow-node-status-badge, g.node, " +
+      ".flowchart-link, .workflow-edge-hit-target, .edgeLabel"
+    );
+    const element = candidate && hostElement?.contains?.(candidate) ? candidate : null;
+    const nodeElement = element?.matches?.("g.node")
+      ? element
+      : element?.closest?.("g.node") || null;
+    const edge = element?.matches?.(
+      ".flowchart-link, .workflow-edge-hit-target, .edgeLabel"
+    );
+    return {
+      kind: nodeElement ? "node" : edge ? "edge" : "background",
+      element,
+      nodeId: nodeElement ? this.getNodeId(nodeElement) : null,
+      edgeId: edge ? element.getAttribute("data-workflow-edge-id") : null,
+      badge: this.getWorkflowCanvasBadgeKind(element)
+    };
+  }
+
+  /** Returns the badge kind for a clicked node badge, if any. */
+  getWorkflowCanvasBadgeKind(element) {
+    if (element?.classList?.contains("workflow-node-spec-badge")) return "spec";
+    if (element?.classList?.contains("workflow-node-status-badge")) return "diagnostic";
+    return null;
+  }
+
   /** Clears node and edge selection and refreshes the workflow inspector. */
   clearWorkflowSelection() {
+    if (this.isWorkflowPanModeActive()) return false;
     const diagram = this.services.byId("workflow-diagram");
     diagram?.querySelectorAll?.("g.node.selected").forEach((node) => {
       node.classList.remove("selected");
@@ -890,48 +1253,91 @@ export class WorkflowEditor {
 
   /** Adds a workflow node at the supplied diagram coordinates. */
   addWorkflowNodeAt(position) {
-    if (!this.addNodePending || !this.isGraphEditingEnabled()) return;
+    if (!this.isGraphEditingEnabled()) return false;
     const graph = parseWorkflowGraph(
       this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
     );
     const node = addWorkflowNode(graph);
     this.setWorkflowPlacementPicking(false, false);
-    if (position) this.workflowPositions.set(node.id, position);
+    if (position) this.setWorkflowNodePosition(node.id, position);
     this.state.selectedWorkflowNodeId = node.id;
     this.selectedWorkflowEdgeId = null;
     this.addNodePending = false;
-    this.pendingNodeLabelEditId = node.id;
     this.applyGraphEdit(graph);
+    return true;
   }
 
-  /** Removes the selected node and its edges without deleting its node spec. */
-  deleteSelectedNode() {
-    if (!this.isGraphEditingEnabled() || !this.state.selectedWorkflowNodeId ||
-      this.isWorkflowStartNode(this.state.selectedWorkflowNodeId)) return;
+  /** Shows a node preview while the Add node control is dragged over the diagram. */
+  handleWorkflowNodeDragOver(event) {
+    if (!this.isGraphEditingEnabled() ||
+        !Array.from(event.dataTransfer?.types || []).includes(WORKFLOW_NODE_DRAG_TYPE)) {
+      return false;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    const point = this.getDiagramPoint(event);
+    const svg = this.services.byId("workflow-diagram")?.querySelector?.("svg");
+    if (!point || !svg) return true;
+    if (!this.workflowNodeDropPreview) {
+      this.workflowNodeDropPreview = this.createWorkflowNodePreview(svg, point);
+    } else {
+      this.workflowNodeDropPreview.setAttribute("transform", `translate(${point.x} ${point.y})`);
+    }
+    return true;
+  }
+
+  /** Creates a workflow node where the Add node control is dropped. */
+  handleWorkflowNodeDrop(event) {
+    if (!this.isGraphEditingEnabled() ||
+        !Array.from(event.dataTransfer?.types || []).includes(WORKFLOW_NODE_DRAG_TYPE)) {
+      return false;
+    }
+    event.preventDefault();
+    const point = this.getDiagramPoint(event);
+    this.clearWorkflowNodeDropPreview();
+    if (point) this.addWorkflowNodeAt(point);
+    return true;
+  }
+
+  /** Removes the transient preview for a dragged Add node control. */
+  clearWorkflowNodeDropPreview() {
+    this.workflowNodeDropPreview?.remove();
+    this.workflowNodeDropPreview = null;
+  }
+
+  /** Deletes the selected edge or deletable node without removing node specs. */
+  deleteSelectedWorkflowItem() {
+    if (!this.isGraphEditingEnabled()) return false;
+    const edgeId = this.selectedWorkflowEdgeId;
+    const nodeId = this.state.selectedWorkflowNodeId;
+    if (edgeId) {
+      this.captureWorkflowNodePositions();
+      const graph = parseWorkflowGraph(
+        this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
+      );
+      removeWorkflowEdge(graph, edgeId);
+      this.selectedWorkflowEdgeId = null;
+      this.applyGraphEdit(graph);
+      return true;
+    }
+    if (!nodeId || this.isWorkflowStartNode(nodeId)) return false;
+    this.captureWorkflowNodePositions();
     const graph = parseWorkflowGraph(
       this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
     );
-    removeWorkflowNode(graph, this.state.selectedWorkflowNodeId);
+    removeWorkflowNode(graph, nodeId);
     this.setWorkflowPlacementPicking(false, false);
-    this.workflowPositions.delete(this.state.selectedWorkflowNodeId);
+    this.workflowCanvasModel?.removeNodePosition(nodeId) ||
+      this.workflowPositions.delete(nodeId);
     this.state.selectedWorkflowNodeId = null;
     this.selectedWorkflowEdgeId = null;
     this.applyGraphEdit(graph);
-  }
-
-  /** Removes only the selected edge. */
-  deleteSelectedEdge() {
-    if (!this.isGraphEditingEnabled() || !this.selectedWorkflowEdgeId) return;
-    const graph = parseWorkflowGraph(
-      this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
-    );
-    removeWorkflowEdge(graph, this.selectedWorkflowEdgeId);
-    this.selectedWorkflowEdgeId = null;
-    this.applyGraphEdit(graph);
+    return true;
   }
 
   /** Selects one edge and refreshes graph controls. */
   selectWorkflowEdge(edgeId, element) {
+    if (this.isWorkflowPanModeActive()) return false;
     this.setWorkflowPlacementPicking(false, false);
     const diagram = this.services.byId("workflow-diagram");
     diagram.querySelectorAll("g.node.selected").forEach((node) => {
@@ -964,6 +1370,21 @@ export class WorkflowEditor {
     const edge = graph.edges.find((candidate) => candidate.id === edgeId);
     if (!edge || edge.label === normalizedLabel) return false;
     edge.label = normalizedLabel;
+    return this.applyGraphEdit(graph);
+  }
+
+  /** Changes one edge to a supported Mermaid line or arrow type. */
+  updateWorkflowEdgeType(edgeId, type) {
+    if (!this.isGraphEditingEnabled()) return false;
+    const graph = parseWorkflowGraph(
+      this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
+    );
+    try {
+      if (!setWorkflowEdgeType(graph, edgeId, type)) return false;
+    } catch (error) {
+      this.showGraphWarning(error.message || String(error));
+      return false;
+    }
     return this.applyGraphEdit(graph);
   }
 
@@ -1185,6 +1606,39 @@ export class WorkflowEditor {
     return this.updateWorkflowNodeLabel(nodeId, label);
   }
 
+  /** Sets or clears a node's supported SpecUX Screen click link. */
+  updateWorkflowNodeClickLink(nodeId, clickLink) {
+    if (!this.isGraphEditingEnabled()) return false;
+    const rawClickLink = String(clickLink).trim();
+    let target = null;
+    try {
+      if (rawClickLink) target = parseWorkflowLink(rawClickLink);
+    } catch (error) {
+      this.showGraphWarning(error.message || String(error));
+      return false;
+    }
+    const graph = parseWorkflowGraph(
+      this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
+    );
+    setWorkflowNodeTarget(graph, nodeId, target);
+    return this.applyGraphEdit(graph);
+  }
+
+  /** Changes one workflow node to a supported Mermaid shape. */
+  updateWorkflowNodeShape(nodeId, shape) {
+    if (!this.isGraphEditingEnabled()) return false;
+    const graph = parseWorkflowGraph(
+      this.state.workflowSources.get(this.state.activeWorkflowPath) || ""
+    );
+    try {
+      if (!setWorkflowNodeShape(graph, nodeId, shape)) return false;
+    } catch (error) {
+      this.showGraphWarning(error.message || String(error));
+      return false;
+    }
+    return this.applyGraphEdit(graph);
+  }
+
   /** Renames one workflow node and keeps its graph and behavior specs connected. */
   async updateWorkflowNodeLabel(nodeId, label) {
     if (!this.isGraphEditingEnabled()) return false;
@@ -1241,13 +1695,10 @@ export class WorkflowEditor {
     if (this.state.selectedWorkflowNodeId === rename.previousId) {
       this.state.selectedWorkflowNodeId = rename.node.id;
     }
-    if (this.pendingNodeLabelEditId === rename.previousId) {
-      this.pendingNodeLabelEditId = rename.node.id;
-    }
     if (!this.workflowPositions.has(rename.previousId)) return;
     const position = this.workflowPositions.get(rename.previousId);
     this.workflowPositions.delete(rename.previousId);
-    this.workflowPositions.set(rename.node.id, position);
+    this.setWorkflowNodePosition(rename.node.id, position);
   }
 
   /** Prepares all spec reference updates and checks the destination spec path. */
@@ -1673,13 +2124,13 @@ export class WorkflowEditor {
     this.workflowPositionsNeedReset = false;
     this.closeWorkflowNodeSpecPreview();
     this.activeSpecPreview = null;
-    this.updateSpecLinkSelection();
     this.updateSpecSectionNavigation();
     this.clearLinkedWorkflowPreview();
     this.clearSpecReferencePreview();
     this.services.byId("main").classList.remove("workflow-editing");
     this.services.byId("workflow-editor-panel").hidden = true;
-    this.services.byId("workflow-source").oninput = null;
+    const sourceEditor = this.services.byId("workflow-source");
+    if (sourceEditor) sourceEditor.oninput = null;
     this.renderGraphControls();
   }
 
@@ -1860,23 +2311,27 @@ export class WorkflowEditor {
     selectionBox.classList.add("workflow-node-selection-box");
     selectionBox.setAttribute(
       "x",
-      String(bounds.left - WORKFLOW_NODE_SELECTION_PADDING)
+      String(bounds.left - this.workflowSelectionPadding)
     );
     selectionBox.setAttribute(
       "y",
-      String(bounds.top - WORKFLOW_NODE_SELECTION_PADDING)
+      String(bounds.top - this.workflowSelectionPadding)
     );
     selectionBox.setAttribute(
       "width",
-      String(bounds.right - bounds.left + WORKFLOW_NODE_SELECTION_PADDING * 2)
+      String(bounds.right - bounds.left + this.workflowSelectionPadding * 2)
     );
     selectionBox.setAttribute(
       "height",
-      String(bounds.bottom - bounds.top + WORKFLOW_NODE_SELECTION_PADDING * 2)
+      String(bounds.bottom - bounds.top + this.workflowSelectionPadding * 2)
+    );
+    selectionBox.style?.setProperty?.(
+      "stroke-width",
+      `${this.workflowSelectionBorderWidth}px`
     );
     selectionBox.setAttribute("pointer-events", "none");
     overlay.append(selectionBox);
-    if (editable) {
+    if (editable && this.workflowConnectEnabled !== false) {
       this.addWorkflowConnectHandles(node, this.getNodeId(node), overlay, bounds);
     }
     svg.append(overlay);
@@ -1916,6 +2371,14 @@ export class WorkflowEditor {
     services.byId("workflow-panel-source").setAttribute("aria-pressed", String(isSource));
     this.renderGraphControls();
     services.publishSelection?.();
+  }
+
+  /** Rebuilds the diagram from Mermaid source and resets transient layout state. */
+  redrawWorkflowFromMermaid() {
+    clearTimeout(this.validationTimer);
+    this.validationTimer = null;
+    this.setPanelMode("source");
+    this.setPanelMode("diagram");
   }
 
   /** Handles source input events and applies the corresponding editor action. */
@@ -1992,7 +2455,8 @@ export class WorkflowEditor {
     const graph = parseWorkflowGraph(source);
     if (graph.editable) syncWorkflowRootClass(graph);
     const renderSource = graph.editable ? serializeWorkflowGraph(graph) : source;
-    const { diagramSource, links, warnings } = this.parseDiagramLinks(renderSource, filePath);
+    const { diagramSource, links, clickLinks, warnings, errors } =
+      this.parseDiagramLinks(renderSource, filePath);
     const mermaid = await this.getMermaid();
     if (!options.skipSyntaxValidation) {
       await this.validateDiagramSyntax(mermaid, renderSource, filePath);
@@ -2002,8 +2466,11 @@ export class WorkflowEditor {
     if (!this.isCurrentDiagram(filePath, expectedVersion)) return links;
     this.workflowSpecLinks.set(filePath, specLinks);
     this.linkWarnings = warnings;
+    this.linkErrors = errors;
+    this.workflowLinks = links;
     await this.renderActiveDiagram(
-      renderSource, diagramSource, filePath, expectedVersion, mermaid, links, specLinks, warnings
+      renderSource, diagramSource, filePath, expectedVersion, mermaid, links,
+      clickLinks, specLinks, warnings
     );
     this.clearDiagramValidationError(filePath);
     this.services.updateSaveControls();
@@ -2044,7 +2511,8 @@ export class WorkflowEditor {
 
   /** Renders the active diagram from the current editor data. */
   async renderActiveDiagram(
-    source, diagramSource, filePath, expectedVersion, mermaid, links, specLinks, warnings
+    source, diagramSource, filePath, expectedVersion, mermaid, links,
+    clickLinks, specLinks, warnings
   ) {
     if (filePath !== this.state.activeWorkflowPath) return;
     const diagram = this.services.byId("workflow-diagram");
@@ -2057,15 +2525,14 @@ export class WorkflowEditor {
     this.normalizeWorkflowSvg(svg);
     const nodes = [...diagram.querySelectorAll("g.node")];
     const graph = parseWorkflowGraph(source);
+    this.workflowCanvasModel?.setSource(source);
     this.applyWorkflowCamera(svg);
     this.applyWorkflowPositions(filePath, svg, nodes);
-    const nodeIds = this.renderWorkflowNodes(nodes, links, specLinks, warnings);
-    if (nodes.some((node) => this.workflowPositions.has(this.getNodeId(node)))) {
-      this.updateWorkflowEdgeGeometry(graph, svg, nodes);
-    }
+    const nodeIds = this.renderWorkflowNodes(nodes, links, clickLinks, specLinks, warnings);
+    this.normalizeWorkflowEdgeStyles(graph, svg);
+    this.updateWorkflowEdgeGeometry(graph, svg, nodes);
     this.validateLinkedWorkflowNodes(source, filePath, nodeIds, links, specLinks);
     this.bindRenderedGraphInteractions(graph, nodes);
-    this.updateSpecLinkSelection();
   }
 
   /** Renders the diagram svg from the current editor data. */
@@ -2078,7 +2545,7 @@ export class WorkflowEditor {
   }
 
   /** Renders the workflow nodes from the current editor data. */
-  renderWorkflowNodes(nodes, links, specLinks, warnings) {
+  renderWorkflowNodes(nodes, links, clickLinks, specLinks, warnings) {
     const nodeIds = new Set();
     for (const node of nodes) {
       const id = this.getNodeId(node);
@@ -2087,6 +2554,7 @@ export class WorkflowEditor {
         node,
         id,
         links.get(id),
+        clickLinks.get(id),
         warnings.get(id),
         specLinks.get(id) || []
       );
@@ -2095,17 +2563,285 @@ export class WorkflowEditor {
   }
 
   /** Renders the workflow node from the current editor data. */
-  renderWorkflowNode(node, id, link, warning, linkedSpecs) {
+  renderWorkflowNode(node, id, link, clickLink, warning, linkedSpecs) {
     const selected = id === this.state.selectedWorkflowNodeId;
     node.classList.toggle("selected", selected);
     if (selected) this.setNodeSelectionHighlight(node, true);
-    this.configureLinkedWorkflowNode(node, id, link, warning, linkedSpecs);
-    if (linkedSpecs.length) this.addSpecLinkControl(node, linkedSpecs);
+    this.configureLinkedWorkflowNode(node, id, link, clickLink, warning, linkedSpecs);
+    this.renderWorkflowNodeBadges(node, id, link, warning);
     const source = this.state.workflowSources.get(this.state.activeWorkflowPath) || "";
     if (parseWorkflowGraph(source).editable) {
       this.bindWorkflowNodeMove(node, id, link, warning);
     }
     this.bindWorkflowTargetDrop(node, id);
+  }
+
+  /** Renders tester-only badges outside the node's top-right corner. */
+  renderWorkflowNodeBadges(node, id, link, warning) {
+    if (!this.workflowNodeBadges) return;
+    const bounds = this.getWorkflowNodeBadgeBounds(node);
+    if (!bounds) return;
+    const badgeState = this.getWorkflowNodeBadgeState(id, link, warning);
+    if (!badgeState.hasBadge) return;
+    const statusLabel = this.getWorkflowNodeBadgeLabel(badgeState);
+    const layout = this.getWorkflowNodeBadgeLayout(
+      bounds,
+      badgeState.hasSpecBadge,
+      statusLabel
+    );
+    const group = this.createWorkflowSvgElement(node.ownerDocument, "g");
+    group.classList.add("workflow-node-badges");
+    group.setAttribute(
+      "transform",
+      `translate(${layout.x},${layout.y})`
+    );
+    if (badgeState.hasSpecBadge) {
+      group.append(this.createWorkflowNodeSpecBadge(
+        node,
+        id,
+        layout.specWidth,
+        layout.badgeHeight
+      ));
+    }
+    if (badgeState.errors.length || badgeState.warnings.length) {
+      group.append(this.createWorkflowNodeStatusBadge(
+        node,
+        id,
+        badgeState,
+        statusLabel,
+        layout.statusWidth,
+        layout.badgeHeight,
+        layout.statusOffsetX
+      ));
+    }
+    node.append(group);
+  }
+
+  /** Resolves whether this node has a visible spec badge or diagnostic badge. */
+  getWorkflowNodeBadgeState(id, link, warning) {
+    const warningMessage = warning || this.linkWarnings.get(id);
+    const extraDiagnostics = this.getWorkflowNodeDiagnostics(id) || {};
+    const toMessages = (messages) =>
+      (Array.isArray(messages) ? messages : [messages])
+        .filter((message) => typeof message === "string" && message.trim());
+    const errors = toMessages(extraDiagnostics.errors);
+    const warnings = toMessages(extraDiagnostics.warnings);
+    if (this.linkErrors.has(id)) {
+      errors.unshift(
+        warningMessage || `Workflow node "${id}" has an invalid SpecUX placement link.`
+      );
+    } else if (warningMessage) {
+      warnings.unshift(warningMessage);
+    } else if (!link) {
+      warnings.unshift(`Workflow node "${id}" has no SpecUX placement link.`);
+    }
+    const hasSpecBadge = this.isWorkflowNodeSpecBadgeActive(id);
+    return {
+      hasBadge: hasSpecBadge || errors.length > 0 || warnings.length > 0,
+      hasSpecBadge,
+      errors,
+      warnings
+    };
+  }
+
+  /** Resolves whether a node has linked specs or an explicitly enabled tester badge. */
+  isWorkflowNodeSpecBadgeActive(nodeId) {
+    const linkedSpecs = this.workflowSpecLinks
+      .get(this.state.activeWorkflowPath)
+      ?.get(nodeId);
+    return Boolean(linkedSpecs?.length || this.isNodeSpecBadgeActive(nodeId));
+  }
+
+  /** Formats the combined error/warning count shown by a node status badge. */
+  getWorkflowNodeBadgeLabel({ errors, warnings }) {
+    return [
+      errors.length ? `${errors.length}❌` : "",
+      warnings.length ? `${warnings.length}⚠️` : ""
+    ].filter(Boolean).join(" ");
+  }
+
+  /** Calculates the badge row position and offsets from the node bounds. */
+  getWorkflowNodeBadgeLayout(bounds, hasSpecBadge, statusLabel) {
+    const badgeHeight = 18;
+    const specWidth = 24;
+    const hasStatusBadge = Boolean(statusLabel);
+    const statusWidth = hasStatusBadge
+      ? Math.max(24, Array.from(statusLabel).length * 7 + 12)
+      : 0;
+    const statusOffsetX = hasSpecBadge ? specWidth + (hasStatusBadge ? 4 : 0) : 0;
+    const totalWidth = (hasSpecBadge ? specWidth : 0) +
+      (hasStatusBadge ? statusWidth + (hasSpecBadge ? 4 : 0) : 0);
+    return {
+      badgeHeight,
+      specWidth,
+      statusWidth,
+      statusOffsetX,
+      x: bounds.x + bounds.width - totalWidth + 4,
+      y: bounds.y - badgeHeight - 4
+    };
+  }
+
+  /** Refreshes one node's tester badges after its spec state changes. */
+  refreshWorkflowNodeBadges(nodeId) {
+    const diagram = this.services.byId("workflow-diagram");
+    const node = [...diagram.querySelectorAll("g.node")]
+      .find((candidate) => this.getNodeId(candidate) === nodeId);
+    if (!node) return;
+    node.querySelector(".workflow-node-badges")?.remove();
+    this.renderWorkflowNodeBadges(
+      node,
+      nodeId,
+      this.workflowLinks.get(nodeId),
+      this.linkWarnings.get(nodeId)
+    );
+  }
+
+  /** Returns the Mermaid node shape's bounds without including attached controls. */
+  getWorkflowNodeBadgeBounds(node) {
+    const shape = node.querySelector(".basic") || node;
+    const bounds = shape.getBBox?.();
+    return bounds?.width && bounds?.height ? bounds : null;
+  }
+
+  /** Returns the stable host context needed to identify a workflow node. */
+  getWorkflowNodeBadgeNodeInfo(nodeId) {
+    const workflowPath = this.state.activeWorkflowPath;
+    const source = this.state.workflowSources.get(workflowPath) || "";
+    return {
+      nodeId,
+      nodeName: this.getWorkflowNodeName(source, nodeId),
+      workflowPath,
+      workflowScreenIndex: this.state.workflowScreenIndex
+    };
+  }
+
+  /** Notifies the host when a node's spec badge is activated. */
+  notifyWorkflowNodeSpecBadgeClick(nodeId) {
+    this.services.onWorkflowNodeSpecBadgeClick?.(
+      this.getWorkflowNodeBadgeNodeInfo(nodeId)
+    );
+  }
+
+  /** Creates the per-node spec badge, optionally as a tester toggle. */
+  createWorkflowNodeSpecBadge(node, id, width, height) {
+    const specBadge = this.createWorkflowSvgElement(node.ownerDocument, "g");
+    specBadge.classList.add("workflow-node-badge", "workflow-node-spec-badge");
+    specBadge.setAttribute("role", "button");
+    specBadge.setAttribute("tabindex", "0");
+    const canToggle = typeof this.onNodeSpecBadgeToggle === "function";
+    specBadge.setAttribute(
+      "aria-label",
+      canToggle
+        ? `Toggle spec badge for workflow node ${id}`
+        : `Open linked behavior spec for workflow node ${id}`
+    );
+    const isActive = this.isWorkflowNodeSpecBadgeActive(id);
+    if (canToggle) specBadge.setAttribute("aria-pressed", String(isActive));
+    specBadge.classList.toggle("is-active", isActive);
+    this.renderWorkflowNodeBadgePill(specBadge, "✓", width, height, "workflow-node-spec-badge-pill");
+    const specTitle = this.createWorkflowSvgElement(node.ownerDocument, "title");
+    specTitle.textContent = canToggle
+      ? `Toggle spec badge for ${id}`
+      : `Open linked behavior spec for ${id}`;
+    specBadge.append(specTitle);
+
+    const activateSpecBadge = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (canToggle) {
+        const active = specBadge.getAttribute("aria-pressed") !== "true";
+        this.onNodeSpecBadgeToggle(id, active);
+        this.refreshWorkflowNodeBadges(id);
+      }
+      this.notifyWorkflowNodeSpecBadgeClick(id);
+    };
+    specBadge.addEventListener("click", activateSpecBadge);
+    specBadge.addEventListener("keydown", (event) =>
+      this.handleWorkflowNodeSpecBadgeKeydown(event, activateSpecBadge)
+    );
+    return specBadge;
+  }
+
+  /** Handles keyboard activation for the spec badge's toggle action. */
+  handleWorkflowNodeSpecBadgeKeydown(event, toggleSpecBadge) {
+    if (event.key === "Enter" || event.key === " ") toggleSpecBadge(event);
+  }
+
+  /** Creates an SVG element in the same document as the rendered node. */
+  createWorkflowSvgElement(document, tagName) {
+    return document.createElementNS("http://www.w3.org/2000/svg", tagName);
+  }
+
+  /** Creates the combined warning/error badge shown for node diagnostics. */
+  createWorkflowNodeStatusBadge(node, id, diagnostics, label, width, height, offsetX) {
+    const statusBadge = this.createWorkflowSvgElement(node.ownerDocument, "g");
+    const hasErrors = diagnostics.errors.length > 0;
+    const hasWarnings = diagnostics.warnings.length > 0;
+    const severity = hasErrors && hasWarnings
+      ? "mixed"
+      : hasErrors ? "error" : "warning";
+    const warningMessage = [
+      ...diagnostics.errors.map((message) => `Error: ${message}`),
+      ...diagnostics.warnings.map((message) => `Warning: ${message}`)
+    ].join("\n");
+    const accessibleLabel = [
+      diagnostics.errors.length ? `${diagnostics.errors.length} error(s)` : "",
+      diagnostics.warnings.length ? `${diagnostics.warnings.length} warning(s)` : ""
+    ].filter(Boolean).join(", ");
+    statusBadge.classList.add("workflow-node-badge", "workflow-node-status-badge");
+    if (hasErrors) statusBadge.classList.add("is-error");
+    if (hasWarnings) statusBadge.classList.add("is-warning");
+    if (severity === "mixed") statusBadge.classList.add("is-mixed");
+    statusBadge.setAttribute("role", "button");
+    statusBadge.setAttribute("tabindex", "0");
+    statusBadge.setAttribute(
+      "aria-label",
+      `${accessibleLabel}: ${warningMessage}`
+    );
+    statusBadge.setAttribute("transform", `translate(${offsetX},0)`);
+    this.renderWorkflowNodeBadgePill(
+      statusBadge,
+      label,
+      width,
+      height,
+      "workflow-node-status-badge-pill"
+    );
+    const statusTitle = this.createWorkflowSvgElement(node.ownerDocument, "title");
+    statusTitle.textContent = warningMessage;
+    statusBadge.append(statusTitle);
+    const nodeInfo = this.getWorkflowNodeBadgeNodeInfo(id);
+    const notifyWarning = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.services.onWorkflowNodeWarningBadgeClick?.({
+        ...nodeInfo,
+        severity,
+        errors: [...diagnostics.errors],
+        warnings: [...diagnostics.warnings],
+        warning: diagnostics.warnings.join("\n") || diagnostics.errors.join("\n")
+      });
+    };
+    statusBadge.addEventListener("click", notifyWarning);
+    statusBadge.addEventListener("keydown", (event) =>
+      this.handleWorkflowNodeSpecBadgeKeydown(event, notifyWarning)
+    );
+    return statusBadge;
+  }
+
+  /** Draws the shared rounded background and visible label for a node badge. */
+  renderWorkflowNodeBadgePill(group, label, width, height, className) {
+    const svgNamespace = "http://www.w3.org/2000/svg";
+    const background = group.ownerDocument.createElementNS(svgNamespace, "rect");
+    background.classList.add("workflow-node-badge-pill", className);
+    background.setAttribute("width", String(width));
+    background.setAttribute("height", String(height));
+    background.setAttribute("rx", String(height / 2));
+    const text = group.ownerDocument.createElementNS(svgNamespace, "text");
+    text.setAttribute("x", String(width / 2));
+    text.setAttribute("y", "12.5");
+    text.setAttribute("text-anchor", "middle");
+    text.textContent = label;
+    group.append(background, text);
   }
 
   /** Draws selection controls for the selected node outside Mermaid's group. */
@@ -2131,6 +2867,27 @@ export class WorkflowEditor {
       const current = this.getNodeCenter(svg, node);
       if (!current) continue;
       this.setNodeCenter(node, current, position, node.getAttribute("transform"));
+    }
+  }
+
+  /** Pins every visible node's current SVG position before a graph deletion rerenders it. */
+  captureWorkflowNodePositions() {
+    const diagram = this.services.byId("workflow-diagram");
+    const svg = diagram?.querySelector?.("svg");
+    if (!svg || !diagram.querySelectorAll) return false;
+    for (const node of diagram.querySelectorAll("g.node")) {
+      const position = this.getNodeCenter(svg, node);
+      if (position) this.setWorkflowNodePosition(this.getNodeId(node), position);
+    }
+    return true;
+  }
+
+  /** Stores a node center through the canvas model, with a legacy test-host fallback. */
+  setWorkflowNodePosition(nodeId, position) {
+    if (this.workflowCanvasModel) {
+      this.workflowCanvasModel.setNodePosition(nodeId, position);
+    } else {
+      this.workflowPositions.set(nodeId, position);
     }
   }
 
@@ -2239,6 +2996,7 @@ export class WorkflowEditor {
 
   /** Starts node placement or viewport panning from the workflow canvas. */
   startWorkflowCanvasGesture(event) {
+    if (event.target?.closest?.(".workflow-node-badge")) return;
     if (this.shouldStartWorkflowNodePlacement(event)) {
       this.startWorkflowNodePlacement(event);
       return;
@@ -2247,23 +3005,29 @@ export class WorkflowEditor {
     const svg = this.services.byId("workflow-diagram")?.querySelector?.("svg");
     const diagram = this.services.byId("workflow-diagram");
     if (!svg || !diagram) return;
+    const pendingBackgroundPan = this.studioPanGestures &&
+      !this.workflowPanEnabled && !this.workflowPanModifierActive &&
+      !event.target?.closest?.(WORKFLOW_GRAPH_TARGET_SELECTOR);
     this.pointerGesture = {
       type: "pan",
+      pending: pendingBackgroundPan,
       pointerId: event.pointerId,
       svg,
       diagram,
       startClient: { x: event.clientX, y: event.clientY },
       startCamera: { ...this.workflowCamera }
     };
-    diagram.classList.add("is-panning");
-    event.preventDefault();
-    event.stopPropagation();
+    if (!pendingBackgroundPan) {
+      diagram.classList.add("is-panning");
+      event.preventDefault();
+      event.stopPropagation();
+    }
     diagram.setPointerCapture?.(event.pointerId);
   }
 
   /** Checks whether a pointer-down should place a node rather than pan. */
   shouldStartWorkflowNodePlacement(event) {
-    return this.addNodePending && event.button === 0 && !this.workflowSpacePressed &&
+    return this.addNodePending && event.button === 0 && !this.isWorkflowPanModeActive() &&
       !event.target.closest?.(".workflow-connect-handle") &&
       !event.target.closest?.(
         "g.node, .flowchart-link, .workflow-edge-hit-target, .edgeLabel"
@@ -2272,14 +3036,12 @@ export class WorkflowEditor {
 
   /** Checks whether a pointer-down should pan the workflow canvas. */
   shouldStartWorkflowPan(event) {
-    if (event.target.closest?.(".workflow-connect-handle")) return false;
-    const isMiddleButton = event.button === 1;
-    const isBackgroundDrag = event.button === 0 &&
-      (this.workflowSpacePressed ||
-        !event.target.closest?.(
-          "g.node, .flowchart-link, .workflow-edge-hit-target, .edgeLabel"
-        ));
-    return Boolean(this.workflowCamera && (isMiddleButton || isBackgroundDrag));
+    if (!this.workflowCamera || event.button !== 0) return false;
+    if (this.workflowPanEnabled || this.workflowPanModifierActive) return true;
+    return Boolean(
+      this.studioPanGestures && this.state.viewingWorkflow && !this.state.viewingSpec &&
+      !event.target?.closest?.(WORKFLOW_GRAPH_TARGET_SELECTOR)
+    );
   }
 
   /** Begins a click-or-drag gesture for placing a workflow node. */
@@ -2322,57 +3084,6 @@ export class WorkflowEditor {
     group.append(shape, label);
     svg.append(group);
     return group;
-  }
-
-  /** Tracks Space as a pan modifier while the workflow canvas is active. */
-  handleWorkflowSpaceKey(event, pressed) {
-    if (event.code !== "Space" || !this.state.viewingWorkflow) return;
-    if (pressed &&
-        event.target?.closest?.("button, input, select, textarea, [contenteditable=true]")) return;
-    this.workflowSpacePressed = pressed;
-    this.services.byId("workflow-diagram")?.classList?.toggle("pan-ready", pressed);
-    if (pressed) event.preventDefault();
-  }
-
-  /** Deletes the selected graph item with Delete without stealing text-edit keys. */
-  handleWorkflowKeyDown(event) {
-    this.handleWorkflowSpaceKey(event, true);
-    if (!this.shouldDeleteSelectedWorkflowItem(event)) return;
-    event.preventDefault();
-    if (this.state.selectedWorkflowNodeId) {
-      this.deleteSelectedNode();
-    } else {
-      this.deleteSelectedEdge();
-    }
-  }
-
-  /** Checks whether Delete should act on the workflow selection. */
-  shouldDeleteSelectedWorkflowItem(event) {
-    if (!this.isWorkflowDeleteShortcut(event)) return false;
-    const diagram = this.services.byId("workflow-diagram");
-    const activeElement = diagram?.ownerDocument?.activeElement;
-    if (this.isWorkflowDeleteTargetInteractive(event, diagram, activeElement)) return false;
-    if (this.state.selectedWorkflowNodeId) {
-      return !this.isWorkflowStartNode(this.state.selectedWorkflowNodeId);
-    }
-    return Boolean(this.selectedWorkflowEdgeId);
-  }
-
-  /** Checks the key and workflow edit state before considering the target selection. */
-  isWorkflowDeleteShortcut(event) {
-    return event.key === "Delete" && this.state.viewingWorkflow &&
-      !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey &&
-      this.isGraphEditingEnabled();
-  }
-
-  /** Keeps Delete from consuming input, button, or dialog interactions. */
-  isWorkflowDeleteTargetInteractive(event, diagram, activeElement) {
-    return Boolean(
-      diagram?.ownerDocument?.querySelector?.("dialog[open]") ||
-      event.target?.closest?.("a, button, input, select, textarea, [contenteditable=true]") ||
-      activeElement?.isContentEditable ||
-      ["INPUT", "TEXTAREA"].includes(activeElement?.tagName)
-    );
   }
 
   /** Zooms the workflow canvas around the pointer wheel location. */
@@ -2435,12 +3146,14 @@ export class WorkflowEditor {
   /** Recalculates edge routes from the current SVG node bounds. */
   updateWorkflowEdgeGeometry(graph, svg, nodes) {
     if (!svg || !graph.editable) return;
+    this.normalizeWorkflowEdgeStyles(graph, svg);
     const boundsById = new Map(nodes.map((node) =>
       [this.getNodeId(node), this.getNodeBoundsInSvg(svg, node)]
     ));
     const paths = [...svg.querySelectorAll(".flowchart-link")];
     const labels = [...svg.querySelectorAll(".edgeLabel")];
-    const routes = routeWorkflowEdges(graph.edges, boundsById);
+    const routes = this.workflowCanvasModel?.routeEdges(boundsById) ||
+      routeWorkflowEdges(graph.edges, boundsById);
     graph.edges.forEach((edge, index) => {
       const path = paths[index];
       const route = routes[index];
@@ -2449,6 +3162,18 @@ export class WorkflowEditor {
       const hitTarget = path.parentNode?.querySelector?.(".workflow-edge-hit-target");
       hitTarget?.setAttribute("d", route.pathData);
       this.updateWorkflowEdgeLabelPosition(path, labels[index]);
+    });
+  }
+
+  /** Clears Mermaid's generated dash pattern from solid workflow arrows. */
+  normalizeWorkflowEdgeStyles(graph, svg) {
+    if (!svg) return;
+    const paths = [...svg.querySelectorAll(".flowchart-link")];
+    graph.edges.forEach((edge, index) => {
+      const path = paths[index];
+      if (edge.type !== "arrow" || !path?.style) return;
+      path.style.strokeDasharray = "none";
+      path.style.strokeDashoffset = "0";
     });
   }
 
@@ -2471,8 +3196,18 @@ export class WorkflowEditor {
   /** Starts moving a node body while preserving its Mermaid identity and links. */
   bindWorkflowNodeMove(node, nodeId, link, warning) {
     node.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || !this.isGraphEditingEnabled() ||
-          event.target.closest?.(".workflow-connect-handle, .workflow-spec-link")) return;
+      if (event.button !== 0 || this.isWorkflowPanModeActive() ||
+          !this.isGraphEditingEnabled() ||
+          event.target.closest?.(
+          ".workflow-connect-handle, .workflow-node-badge"
+          )) return;
+      if (this.workflowMoveEnabled === false) {
+        this.state.selectedWorkflowNodeId = nodeId;
+        this.selectedWorkflowEdgeId = null;
+        this.renderGraphControls();
+        this.services.renderInspector?.();
+        return;
+      }
       const svg = node.ownerSVGElement;
       const point = this.getDiagramPoint(event);
       const center = svg && this.getNodeCenter(svg, node);
@@ -2502,7 +3237,7 @@ export class WorkflowEditor {
   /** Adds selection-frame ports for creating directed workflow edges. */
   addWorkflowConnectHandles(node, nodeId, overlay, bounds) {
     const namespace = "http://www.w3.org/2000/svg";
-    const padding = WORKFLOW_NODE_SELECTION_PADDING;
+    const padding = this.workflowSelectionPadding;
     const centerX = bounds.center.x;
     const centerY = bounds.center.y;
     const positions = [
@@ -2529,11 +3264,12 @@ export class WorkflowEditor {
         `Drag to connect from workflow node ${nodeId} (${direction})`
       );
       const circle = node.ownerDocument.createElementNS(namespace, "circle");
-      circle.setAttribute("r", "7");
+      circle.setAttribute("r", String(this.workflowConnectHandleDiameter / 2));
       circle.setAttribute("pointer-events", "all");
       handle.append(circle);
       handle.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0 || !this.isGraphEditingEnabled()) return;
+        if (event.button !== 0 || this.workflowConnectEnabled === false ||
+            this.isWorkflowPanModeActive() || !this.isGraphEditingEnabled()) return;
         const point = this.getDiagramPoint(event);
         if (!point) return;
         this.pointerGesture = {
@@ -2550,7 +3286,8 @@ export class WorkflowEditor {
         this.services.byId("workflow-diagram").setPointerCapture?.(event.pointerId);
       });
       handle.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
+        if (this.isWorkflowPanModeActive() ||
+            (event.key !== "Enter" && event.key !== " ")) return;
         event.preventDefault();
         this.state.selectedWorkflowNodeId = nodeId;
         this.selectedWorkflowEdgeId = null;
@@ -2583,6 +3320,13 @@ export class WorkflowEditor {
       return;
     }
     if (gesture.type === "pan") {
+      if (gesture.pending) {
+        const dx = event.clientX - gesture.startClient.x;
+        const dy = event.clientY - gesture.startClient.y;
+        if (Math.hypot(dx, dy) <= 2) return;
+        gesture.pending = false;
+        gesture.diagram.classList.add("is-panning");
+      }
       this.updateWorkflowPanGesture(event, gesture);
       return;
     }
@@ -2604,7 +3348,7 @@ export class WorkflowEditor {
       x: gesture.startCenter.x + dx,
       y: gesture.startCenter.y + dy
     };
-    this.workflowPositions.set(gesture.nodeId, position);
+    this.setWorkflowNodePosition(gesture.nodeId, position);
     this.setNodeCenter(
       gesture.node,
       gesture.startCenter,
@@ -2679,7 +3423,8 @@ export class WorkflowEditor {
     }
     if (gesture.type === "pan") {
       gesture.diagram.classList.remove("is-panning");
-      if (gesture.moved) this.suppressNextDiagramClick(event);
+      if (gesture.pending) return;
+      this.suppressNextDiagramClick(event);
       return;
     }
     if (gesture.type === "move") {
@@ -2727,7 +3472,7 @@ export class WorkflowEditor {
         .forEach((node) => node.classList.remove("workflow-node-edge-drop-target"));
       return;
     }
-    this.workflowPositions.set(gesture.nodeId, gesture.startCenter);
+    this.setWorkflowNodePosition(gesture.nodeId, gesture.startCenter);
     this.setNodeCenter(
       gesture.node,
       gesture.startCenter,
@@ -2785,8 +3530,10 @@ export class WorkflowEditor {
       if (edge.id === this.selectedWorkflowEdgeId) {
         element.classList.add("workflow-edge-selected");
       }
+      element.setAttribute?.("data-workflow-edge-id", edge.id);
       const hitTarget = this.createWorkflowEdgeHitTarget(element);
       for (const target of [element, hitTarget].filter(Boolean)) {
+        target.setAttribute?.("data-workflow-edge-id", edge.id);
         target.addEventListener("click", (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -2803,6 +3550,7 @@ export class WorkflowEditor {
     edgeLabels.forEach((element, index) => {
       const edge = graph.edges[index];
       if (!edge) return;
+      element.setAttribute?.("data-workflow-edge-id", edge.id);
       element.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -2837,7 +3585,8 @@ export class WorkflowEditor {
 
   /** Opens a positioned, inline text editor for a node or edge label. */
   startInlineLabelEdit(type, id, anchor) {
-    if (!this.isGraphEditingEnabled() || this.inlineLabelEditor) return;
+    if (this.isWorkflowPanModeActive() ||
+        !this.isGraphEditingEnabled() || this.inlineLabelEditor) return;
     const source = this.state.workflowSources.get(this.state.activeWorkflowPath) || "";
     const graph = parseWorkflowGraph(source);
     const item = type === "node"
@@ -2896,7 +3645,7 @@ export class WorkflowEditor {
   }
 
   /** Updates the linked workflow node for the current editor state. */
-  configureLinkedWorkflowNode(node, id, link, warning, linkedSpecs) {
+  configureLinkedWorkflowNode(node, id, link, clickLink, warning, linkedSpecs) {
     node.classList.add("workflow-linked-node");
     node.setAttribute("role", linkedSpecs.length ? "group" : "button");
     node.setAttribute("tabindex", "0");
@@ -2912,7 +3661,7 @@ export class WorkflowEditor {
     );
     node.addEventListener("click", (event) => {
       if (event.detail > 1) return;
-      this.selectNode(id, link, warning);
+      this.selectNode(id, link, warning, clickLink);
     });
     node.addEventListener("dblclick", (event) => {
       event.preventDefault();
@@ -2935,7 +3684,7 @@ export class WorkflowEditor {
     node.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
-      this.selectNode(id, link, warning);
+      this.selectNode(id, link, warning, clickLink);
     });
   }
 
@@ -2969,19 +3718,6 @@ export class WorkflowEditor {
     status.classList.remove("error", "warning");
     this.renderGraphControls();
     this.services.renderInspector?.();
-    this.startPendingNodeLabelEdit(filePath);
-  }
-
-  /** Opens the inline editor once a newly added node has rendered successfully. */
-  startPendingNodeLabelEdit(filePath) {
-    const nodeId = this.pendingNodeLabelEditId;
-    if (!nodeId || filePath !== this.state.activeWorkflowPath) return;
-    const diagram = this.services.byId("workflow-diagram");
-    const node = [...diagram.querySelectorAll("g.node")]
-      .find((candidate) => this.getNodeId(candidate) === nodeId);
-    if (!node) return;
-    this.pendingNodeLabelEditId = null;
-    this.startInlineLabelEdit("node", nodeId, node.querySelector(".label") || node);
   }
 
   /** Returns the node id. */
@@ -3004,92 +3740,6 @@ export class WorkflowEditor {
     return link.stateId === "default"
       ? `Preview ${target} in Default state`
       : `Preview ${target} in state ${link.stateId}`;
-  }
-
-  /** Adds the spec link control for the current editor state. */
-  addSpecLinkControl(node, linkedSpecs) {
-    const bounds = node.getBBox();
-    const svgNamespace = "http://www.w3.org/2000/svg";
-    const control = node.ownerDocument.createElementNS(svgNamespace, "g");
-    control.classList.add("workflow-spec-link");
-    control.dataset.specNodeId = this.getNodeId(node);
-    control.setAttribute(
-      "transform",
-      `translate(${bounds.x + bounds.width - 11},${bounds.y + 11})`
-    );
-    control.setAttribute("role", "button");
-    control.setAttribute("tabindex", "0");
-    control.setAttribute(
-      "aria-label",
-      `Open linked behavior specs for workflow node ${control.dataset.specNodeId}`
-    );
-
-    const hitArea = node.ownerDocument.createElementNS(svgNamespace, "circle");
-    hitArea.setAttribute("cx", "0");
-    hitArea.setAttribute("cy", "0");
-    hitArea.setAttribute("r", "12");
-    hitArea.setAttribute("fill", "transparent");
-    hitArea.setAttribute("pointer-events", "all");
-    const icon = node.ownerDocument.createElementNS(svgNamespace, "image");
-    icon.setAttribute("href", "/icons/spec-icon.svg");
-    icon.setAttribute("x", "-10");
-    icon.setAttribute("y", "-10");
-    icon.setAttribute("width", "20");
-    icon.setAttribute("height", "20");
-    icon.setAttribute("aria-hidden", "true");
-    const title = node.ownerDocument.createElementNS(svgNamespace, "title");
-    title.textContent = `Open linked behavior specs for ${control.dataset.specNodeId}`;
-    control.append(hitArea, icon, title);
-
-    /** Opens the spec in the editor. */
-    const openSpec = (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      Promise.resolve()
-        .then(() => this.services.openWorkflowSpec(
-          linkedSpecs,
-          control.dataset.specNodeId
-        ))
-        .catch((error) => {
-          const status = this.services.byId("workflow-status");
-          status.textContent = error.message || String(error);
-          status.classList.add("error");
-        });
-    };
-    control.addEventListener("click", openSpec);
-    control.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      openSpec(event);
-    });
-    node.append(control);
-  }
-
-  /** Updates the spec link positions to reflect the latest editor state. */
-  updateSpecLinkPositions() {
-    const controls = this.services.byId("workflow-diagram")
-      .querySelectorAll(".workflow-spec-link");
-    controls.forEach((control) => {
-      const node = control.closest("g.node");
-      if (!node) return;
-      const bounds = node.getBBox();
-      if (!bounds.width || !bounds.height) return;
-      control.setAttribute(
-        "transform",
-        `translate(${bounds.x + bounds.width - 11},${bounds.y + 11})`
-      );
-    });
-  }
-
-  /** Updates the spec link selection to reflect the latest editor state. */
-  updateSpecLinkSelection() {
-    const active = this.activeSpecPreview;
-    const controls = this.services.byId("workflow-diagram")
-      .querySelectorAll?.(".workflow-spec-link") || [];
-    controls.forEach((control) => {
-      const selected = active?.nodeId === control.dataset.specNodeId;
-      control.classList.toggle("selected", selected);
-      control.setAttribute("aria-pressed", String(selected));
-    });
   }
 
   /** Shows the spec preview for the current editor state. */
@@ -3135,7 +3785,6 @@ export class WorkflowEditor {
       return option;
     });
     fileSelect.replaceChildren(...options);
-    this.updateSpecLinkSelection();
     this.renderSpecPreview();
   }
 
@@ -3264,7 +3913,8 @@ export class WorkflowEditor {
   }
 
   /** Selects the node and updates the related editor state. */
-  selectNode(nodeId, link, warning = null) {
+  selectNode(nodeId, link, warning = null, clickLink = null) {
+    if (this.isWorkflowPanModeActive()) return false;
     if (this.state.selectedWorkflowNodeId !== nodeId) {
       this.setWorkflowPlacementPicking(false, false);
     }
@@ -3288,28 +3938,37 @@ export class WorkflowEditor {
     this.services.renderInspector?.();
     const targetWarning = warning || this.linkWarnings.get(nodeId) ||
       (!link ? `Workflow node "${nodeId}" has no SpecUX placement link.` : null);
-    if (targetWarning) {
-      this.workflowTargetWarning = targetWarning;
-      this.renderWorkflowWarnings();
-      return Promise.resolve();
-    }
-    this.workflowTargetWarning = null;
+    const source = this.state.workflowSources.get(this.state.activeWorkflowPath) || "";
+    const nodeClickLink = clickLink ??
+      parseWorkflowClickDirectives(source).clickLinks.get(nodeId) ??
+      null;
     const selectionVersion = ++this.selectionVersion;
     const workflowScreenIndex = this.state.workflowScreenIndex;
     const workflowPath = this.state.activeWorkflowPath;
     this.selectionQueue = this.selectionQueue.then(async () => {
       if (selectionVersion !== this.selectionVersion) return;
       try {
-        const result = await this.services.showWorkflowNode(
-          link,
-          workflowScreenIndex,
-          workflowPath
-        );
-        this.workflowTargetWarning = result?.warning || null;
+        const callback = this.services.onWorkflowNodeSelected;
+        const result = typeof callback === "function"
+          ? await callback({
+            nodeId,
+            name: this.getWorkflowNodeName(source, nodeId),
+            clickLink: nodeClickLink,
+            target: link || null,
+            workflowScreenIndex,
+            workflowPath
+          })
+          : link
+            ? await this.services.showWorkflowNode?.(
+              link,
+              workflowScreenIndex,
+              workflowPath
+            )
+            : null;
+        this.workflowTargetWarning = result?.warning || targetWarning;
         this.renderWorkflowWarnings();
-        if (result?.warning) return;
+        if (this.workflowTargetWarning || !link) return;
         this.activeSpecPreview = null;
-        this.updateSpecLinkSelection();
         this.updateSpecSectionNavigation();
       } catch (error) {
         const status = this.services.byId("workflow-status");
@@ -3318,5 +3977,11 @@ export class WorkflowEditor {
       }
     });
     return this.selectionQueue;
+  }
+
+  /** Returns a workflow node's display name from its Mermaid source. */
+  getWorkflowNodeName(source, nodeId) {
+    const graph = parseWorkflowGraph(source);
+    return graph.nodes.find((node) => node.id === nodeId)?.label || nodeId;
   }
 }

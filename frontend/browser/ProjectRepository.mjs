@@ -306,7 +306,7 @@ export class ProjectRepository {
       throw new Error(`${location}: rotation must be a number.`);
     }
     if (placement.scale !== undefined && !isValidScale(placement.scale)) {
-      throw new Error(`${location}: scale must be a positive number or positive x/y factors.`);
+      throw new Error(`${location}: scale factors must be finite non-zero numbers.`);
     }
     if (placement.affine !== undefined && !isValidAffineMatrix(placement.affine)) {
       throw new Error(`${location}: affine must contain a non-singular a/b/c/d matrix.`);
@@ -421,7 +421,7 @@ export class ProjectRepository {
       throw new Error(`${location} rotation override must be a number.`);
     }
     if (override.scale !== undefined && !isValidScale(override.scale)) {
-      throw new Error(`${location} scale override must be a positive number or positive x/y factors.`);
+      throw new Error(`${location} scale override factors must be finite non-zero numbers.`);
     }
     if (override.affine !== undefined && !isValidAffineMatrix(override.affine)) {
       throw new Error(`${location} affine override must contain a non-singular a/b/c/d matrix.`);

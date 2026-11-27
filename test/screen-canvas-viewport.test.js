@@ -13,7 +13,12 @@ class FakeElement {
       add: (value) => this.classes.add(value),
       remove: (value) => this.classes.delete(value),
       contains: (value) => this.classes.has(value),
-      toggle: (value) => {
+      toggle: (value, force) => {
+        if (force !== undefined) {
+          if (force) this.classes.add(value);
+          else this.classes.delete(value);
+          return force;
+        }
         if (this.classes.has(value)) {
           this.classes.delete(value);
           return false;
@@ -215,6 +220,27 @@ test("clears an active pan when the browser window loses focus", async () => {
   assert.equal(harness.body.classList.contains("screen-canvas-panning"), false);
 });
 
+test("canvas viewport exposes pan-modifier controls without binding keyboard shortcuts", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers
+  });
+
+  controller.bind();
+
+  assert.equal(harness.documentObject.listeners.has("keydown"), false);
+  assert.equal(harness.documentObject.listeners.has("keyup"), false);
+  assert.equal(controller.setPanModifierActive(true), true);
+  assert.equal(harness.preview.classList.contains("pan-ready"), true);
+  assert.equal(controller.setPanModifierActive(false), false);
+  assert.equal(harness.preview.classList.contains("pan-ready"), false);
+});
+
 test("keeps mouse pan state through pointer cancellation until mouse release", async () => {
   const { ScreenCanvasViewportController } = await import(
     "../frontend/browser/ScreenCanvasViewportController.mjs"
@@ -226,6 +252,7 @@ test("keeps mouse pan state through pointer cancellation until mouse release", a
     renderRulers: harness.renderRulers
   });
   controller.bind();
+  controller.setPanToolActive(true);
   harness.preview.dispatch("pointerdown", {
     button: 0,
     pointerId: 7,
@@ -233,6 +260,12 @@ test("keeps mouse pan state through pointer cancellation until mouse release", a
     clientX: 20,
     clientY: 30
   });
+  harness.documentObject.dispatch("pointermove", {
+    pointerId: 7,
+    clientX: 25,
+    clientY: 30
+  });
+  assert.equal(harness.preview.classList.contains("is-panning"), true);
 
   harness.documentObject.dispatch("pointercancel", { pointerId: 7 });
   assert.equal(harness.preview.classList.contains("is-panning"), true);
@@ -292,8 +325,8 @@ test("toggles the visual Screen grid", async () => {
   assert.equal(gridToggle.title, "Show Screen grid");
 });
 
-/** A plain left drag pans empty canvas but leaves placement interactions untouched. */
-test("pans from empty canvas with left-drag without intercepting placements", async () => {
+/** Left-drag Pan waits for movement before capturing the pointer. */
+test("Pan waits for left-drag movement before capturing the pointer", async () => {
   const { ScreenCanvasViewportController } = await import(
     "../frontend/browser/ScreenCanvasViewportController.mjs"
   );
@@ -310,7 +343,7 @@ test("pans from empty canvas with left-drag without intercepting placements", as
     pointerId: 8,
     clientX: 20,
     clientY: 30,
-    target: { closest: () => ({}) },
+    target: { closest: () => null },
     composedPath: () => []
   });
   assert.equal(placementEvent.defaultPrevented, undefined);
@@ -323,14 +356,38 @@ test("pans from empty canvas with left-drag without intercepting placements", as
     clientY: 30,
     composedPath: () => []
   });
-  assert.equal(emptyCanvasEvent.defaultPrevented, true);
-  assert.equal(harness.preview.classList.contains("is-panning"), true);
+  assert.equal(emptyCanvasEvent.defaultPrevented, undefined);
+  assert.equal(harness.preview.classList.contains("is-panning"), false);
 
-  harness.documentObject.dispatch("pointermove", {
-    pointerId: 9,
+  controller.setPanToolActive(true);
+  const panEvent = harness.preview.dispatch("pointerdown", {
+    button: 0,
+    pointerId: 10,
+    clientX: 20,
+    clientY: 30,
+    composedPath: () => []
+  });
+  assert.equal(panEvent.defaultPrevented, undefined);
+  assert.equal(harness.preview.classList.contains("is-panning"), false);
+  harness.documentObject.dispatch("pointerup", { pointerId: 10 });
+  assert.equal(harness.preview.classList.contains("is-panning"), false);
+
+  const dragStart = harness.preview.dispatch("pointerdown", {
+    button: 0,
+    pointerId: 11,
+    clientX: 20,
+    clientY: 30,
+    composedPath: () => []
+  });
+  assert.equal(dragStart.defaultPrevented, undefined);
+  const panMove = harness.documentObject.dispatch("pointermove", {
+    pointerId: 11,
     clientX: 35,
     clientY: 10
   });
+  assert.equal(panMove.defaultPrevented, true);
+  assert.equal(panMove.propagationStopped, true);
+  assert.equal(harness.preview.classList.contains("is-panning"), true);
   assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "15px");
   assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "-20px");
 });
@@ -354,7 +411,7 @@ test("pans from placements with left-drag while editing a workflow", async () =>
     pointerId: 10,
     clientX: 40,
     clientY: 50,
-    target: { closest: () => ({}) },
+    target: { closest: () => null },
     composedPath: () => []
   });
   assert.equal(pointerDown.defaultPrevented, true);
@@ -389,7 +446,7 @@ test("pans from placements with left-drag while viewing a behavior spec", async 
     pointerId: 12,
     clientX: 40,
     clientY: 50,
-    target: { closest: () => ({}) },
+    target: { closest: () => null },
     composedPath: () => []
   });
   assert.equal(pointerDown.defaultPrevented, true);
@@ -615,6 +672,141 @@ test("animates zoom and pan to fit combined target bounds", async () => {
   assert.equal(harness.preview.classList.contains("is-camera-animating"), true);
 });
 
+/** Resolves framing targets from the rendered canvas and its active selection. */
+test("frames transformed and grouped placement bounds through the canvas", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers
+  });
+  const transformedFrame = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 600, bottom: 400 }),
+    querySelectorAll: () => []
+  };
+  const groupFrame = {
+    getBoundingClientRect: () => ({ left: 600, top: 0, right: 1000, bottom: 400 }),
+    querySelectorAll: () => [groupChildFrame]
+  };
+  const groupChildFrame = {
+    getBoundingClientRect: () => ({ left: 650, top: 100, right: 950, bottom: 300 }),
+    querySelectorAll: () => []
+  };
+  const selectedHost = (frame) => ({ closest: () => frame });
+  const visibleFrames = [transformedFrame, groupFrame, groupChildFrame];
+  const selectedHosts = [selectedHost(transformedFrame), selectedHost(groupFrame)];
+  harness.preview.querySelectorAll = (selector) => {
+    if (selector === ".material-frame") return visibleFrames;
+    if (selector === ".material-instance.selected") return selectedHosts;
+    return [];
+  };
+
+  assert.deepEqual(controller.getVisiblePlacementTargets(), visibleFrames);
+  assert.deepEqual(
+    controller.getSelectedPlacementTargets(),
+    [transformedFrame, groupFrame, groupChildFrame]
+  );
+  assert.equal(controller.fitAll(), true);
+  assert.ok(Math.abs(controller.zoom - 0.35) < 0.001);
+  controller.resetCamera();
+  assert.equal(controller.fitSelection(), true);
+  assert.ok(Math.abs(controller.zoom - 0.35) < 0.001);
+  const fittedZoom = controller.zoom;
+  assert.equal(controller.centerSelection(), true);
+  assert.equal(controller.zoom, fittedZoom);
+});
+
+/** Applies independent minimum and maximum zoom bounds to both fit commands. */
+test("fits within supplied zoom bounds while leaving manual zoom unrestricted", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers
+  });
+  let bounds = { left: 0, top: 0, right: 10, bottom: 10 };
+  const frame = {
+    getBoundingClientRect: () => bounds,
+    querySelectorAll: () => []
+  };
+  const selectedHost = { closest: () => frame };
+  harness.preview.querySelectorAll = (selector) =>
+    selector === ".material-instance.selected" ? [selectedHost] : [frame];
+
+  assert.equal(controller.fitAll(), true);
+  assert.equal(controller.zoom, 1.25);
+  controller.resetCamera();
+  assert.equal(controller.fitSelection(), true);
+  assert.equal(controller.zoom, 1.25);
+  controller.resetCamera();
+  assert.equal(controller.fitSelection({ minZoom: 0.75, maxZoom: 1.1 }), true);
+  assert.equal(controller.zoom, 1.1);
+  controller.resetCamera();
+  bounds = { left: 0, top: 0, right: 10000, bottom: 10000 };
+  assert.equal(controller.fitAll({ minZoom: 0.75, maxZoom: 1.25 }), true);
+  assert.equal(controller.zoom, 0.75);
+  controller.setZoom(1.75);
+  assert.equal(controller.zoom, 1.75);
+  assert.throws(
+    () => controller.fitAll({ minZoom: 1.5, maxZoom: 1.25 }),
+    RangeError
+  );
+});
+
+/** Empty or hidden canvas content does not move the camera or enable framing actions. */
+test("does not frame an empty canvas or an empty visible selection", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers
+  });
+  harness.preview.querySelectorAll = () => [];
+  const originalPan = { ...controller.pan };
+  const originalZoom = controller.zoom;
+
+  assert.equal(controller.fitAll(), false);
+  assert.equal(controller.fitSelection(), false);
+  assert.equal(controller.centerSelection(), false);
+  assert.deepEqual(controller.pan, originalPan);
+  assert.equal(controller.zoom, originalZoom);
+});
+
+/** Keeps Screen framing inside the viewport controller's supported zoom range. */
+test("clamps canvas framing to the supported minimum and maximum zoom", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers
+  });
+  let visibleFrames = [
+    { getBoundingClientRect: () => ({ left: 0, top: 0, right: 10, bottom: 10 }) }
+  ];
+  harness.preview.querySelectorAll = () => visibleFrames;
+
+  assert.equal(controller.fitAll({ minZoom: 0.25, maxZoom: 2 }), true);
+  assert.equal(controller.zoom, 2);
+  controller.resetCamera();
+  visibleFrames = [
+    { getBoundingClientRect: () => ({ left: 0, top: 0, right: 10000, bottom: 10000 }) }
+  ];
+  assert.equal(controller.fitAll(), true);
+  assert.equal(controller.zoom, 0.25);
+});
+
 /** Keeps workflow node previews below the requested contextual zoom limit. */
 test("caps fitted workflow target zoom at the configured maximum", async () => {
   const { ScreenCanvasViewportController } = await import(
@@ -710,8 +902,50 @@ test("zooms around the pointer and resets pan and zoom from the toolbar", async 
   assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "0px");
 });
 
-/** Space enables panning on the canvas without stealing button keyboard behavior. */
-test("uses Space as a pan modifier except when a control owns the key", async () => {
+/** Studio activates Space-pan through the canvas API without canvas key listeners. */
+test("Studio can activate the canvas pan modifier through its public API", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const panModes = [];
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers,
+    onPanModifierChange: (isActive) => panModes.push(isActive)
+  });
+  controller.bind();
+  assert.equal(harness.documentObject.listeners.has("keydown"), false);
+  assert.equal(harness.documentObject.listeners.has("keyup"), false);
+  assert.equal(controller.setPanModifierActive(true), true);
+  assert.equal(harness.preview.classList.contains("pan-ready"), true);
+
+  const pointerDown = harness.preview.dispatch("pointerdown", {
+    button: 0,
+    pointerId: 9,
+    clientX: 10,
+    clientY: 15
+  });
+  assert.equal(pointerDown.propagationStopped, undefined);
+  harness.documentObject.dispatch("pointermove", {
+    pointerId: 9,
+    clientX: 20,
+    clientY: 5
+  });
+  assert.equal(harness.preview.classList.contains("is-panning"), true);
+  const panEnd = harness.documentObject.dispatch("pointerup", { pointerId: 9 });
+  assert.equal(panEnd.propagationStopped, true);
+  const dragStart = harness.preview.dispatch("dragstart", {});
+  assert.equal(dragStart.defaultPrevented, true);
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "10px");
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "-10px");
+  controller.setPanModifierActive(false);
+  assert.deepEqual(panModes, [true, false]);
+});
+
+/** The explicit Pan tool captures a placement drag after preserving its click path. */
+test("Pan tool enables left-drag viewport movement over placements", async () => {
   const { ScreenCanvasViewportController } = await import(
     "../frontend/browser/ScreenCanvasViewportController.mjs"
   );
@@ -722,44 +956,33 @@ test("uses Space as a pan modifier except when a control owns the key", async ()
     renderRulers: harness.renderRulers
   });
   controller.bind();
-  assert.equal(harness.documentObject.listenerOptions.get("keydown"), true);
-
-  const buttonEvent = {
-    code: "Space",
-    target: { tagName: "BUTTON" },
-    preventDefault() { this.defaultPrevented = true; }
-  };
-  controller.handleKeyDown(buttonEvent);
-  assert.equal(buttonEvent.defaultPrevented, undefined);
-  assert.equal(harness.preview.classList.contains("pan-ready"), false);
-
-  const canvasEvent = {
-    code: "Space",
-    target: { tagName: "BODY" },
-    preventDefault() { this.defaultPrevented = true; }
-  };
-  controller.handleKeyDown(canvasEvent);
-  assert.equal(canvasEvent.defaultPrevented, true);
-  assert.equal(harness.preview.classList.contains("pan-ready"), true);
+  controller.setPanToolActive(true);
 
   const pointerDown = harness.preview.dispatch("pointerdown", {
     button: 0,
-    pointerId: 9,
-    clientX: 10,
-    clientY: 15
-  });
-  assert.equal(pointerDown.propagationStopped, true);
-  const dragStart = harness.preview.dispatch("dragstart", {});
-  assert.equal(dragStart.defaultPrevented, true);
-  const pointerMove = harness.documentObject.dispatch("pointermove", {
-    pointerId: 9,
+    pointerId: 10,
     clientX: 20,
-    clientY: 5
+    clientY: 30,
+    target: { closest: () => null }
   });
-  assert.equal(pointerMove.defaultPrevented, true);
+  assert.equal(pointerDown.propagationStopped, undefined);
+  assert.equal(controller.activePointer, null);
+  assert.ok(controller.pendingPanPointer);
+  assert.equal(harness.preview.classList.contains("pan-ready"), true);
+
+  const pointerMove = harness.documentObject.dispatch("pointermove", {
+    pointerId: 10,
+    clientX: 35,
+    clientY: 40
+  });
   assert.equal(pointerMove.propagationStopped, true);
-  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "10px");
-  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "-10px");
+  assert.equal(controller.pendingPanPointer, null);
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "15px");
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "10px");
+
+  harness.documentObject.dispatch("pointerup", { pointerId: 10 });
+  controller.setPanToolActive(false);
+  assert.equal(harness.preview.classList.contains("pan-ready"), false);
 });
 
 test("shows grab cursors over Screen content while panning with Space", () => {

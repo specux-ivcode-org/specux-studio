@@ -1,5 +1,5 @@
-const SELECTION_TOOLS = new Set(["select", "marquee"]);
-const SCALE_TYPES = new Set(["xy", "transform"]);
+const CANVAS_TOOLS = new Set(["select", "marquee", "multi-select", "pan"]);
+const SCALE_TYPES = new Set(["xy", "transform", "positive"]);
 
 /** Returns the marquee selected paths. */
 export function getMarqueeSelectedPaths(candidates, selection, startPoint) {
@@ -27,7 +27,15 @@ export class ScreenSelectionController {
     this.services = services;
     this.screenId = null;
     this.tool = "select";
+    this.panToolActive = false;
+    this.panModifierActive = false;
     this.scaleType = "xy";
+    this.moveEnabled = true;
+    this.rotationEnabled = true;
+    this.selectionPadding = 0;
+    this.selectionPaddingInvalid = false;
+    this.selectionBorderWidth = 2;
+    this.selectionBorderWidthInvalid = false;
     this.overlay = null;
     this.rectangle = null;
     this.drawing = null;
@@ -36,10 +44,28 @@ export class ScreenSelectionController {
   /** Attaches the configured event listeners to the editor controls. */
   bind() {
     this.services.document.querySelectorAll("[data-selection-tool]").forEach((button) => {
-      button.addEventListener("click", () => this.selectTool(button.dataset.selectionTool));
+      button.addEventListener("click", () =>
+        this.selectTool(button.dataset.selectionTool, true)
+      );
+    });
+    this.services.document.querySelectorAll("[data-pan-tool]").forEach((button) => {
+      button.addEventListener("click", () => this.selectTool("pan", true));
     });
     this.services.document.querySelectorAll("[data-scale-type]").forEach((button) => {
-      button.addEventListener("click", () => this.selectScaleType(button.dataset.scaleType));
+      button.addEventListener("click", () =>
+        this.selectScaleType(button.dataset.scaleType, true)
+      );
+    });
+    this.services.document.querySelectorAll("[data-canvas-action]").forEach((button) => {
+      button.addEventListener("click", () =>
+        this.toggleCanvasAction(button.dataset.canvasAction)
+      );
+    });
+    this.services.document.querySelectorAll("[data-selection-padding]").forEach((input) => {
+      input.addEventListener("input", () => this.setSelectionPadding(input.value));
+    });
+    this.services.document.querySelectorAll("[data-selection-border-width]").forEach((input) => {
+      input.addEventListener("input", () => this.setSelectionBorderWidth(input.value));
     });
     this.services.byId("screen-preview")
       ?.addEventListener("contextmenu", (event) => this.onContextMenu(event), true);
@@ -59,40 +85,165 @@ export class ScreenSelectionController {
   }
 
   /** Selects the tool and updates the related editor state. */
-  selectTool(tool) {
-    if (!SELECTION_TOOLS.has(tool) || !this.screenId || this.isInteractionDisabled()) return;
-    this.tool = tool;
+  selectTool(tool, toggle = false) {
+    if ((tool !== null && !CANVAS_TOOLS.has(tool)) ||
+        !this.screenId || this.isInteractionDisabled()) return;
+    this.updateToolState(tool, toggle);
+    this.services.setSelectionTool?.(this.activeSelectionTool);
+    this.services.setPanToolActive?.(this.isPanActive);
+    if (tool !== "pan" && this.tool === null) {
+      this.services.selectInstances?.([]);
+    }
     this.services.disableAnnotationMode?.();
     this.drawing = null;
     this.render();
     this.updateControls();
   }
 
+  /** Applies a selection type or explicit Pan state without changing the other. */
+  updateToolState(tool, toggle) {
+    if (tool === "pan") {
+      this.panToolActive = toggle ? !this.panToolActive : true;
+      return;
+    }
+    this.panToolActive = false;
+    this.tool = toggle && this.tool === tool ? null : tool;
+  }
+
   /** Updates the controls to reflect the latest editor state. */
   updateControls() {
     this.services.document.querySelectorAll("[data-selection-tool]").forEach((button) => {
-      button.disabled = !this.screenId || this.isInteractionDisabled();
+      button.disabled = !this.screenId || this.isInteractionDisabled() || this.isPanActive;
       button.setAttribute("aria-pressed", String(button.dataset.selectionTool === this.tool));
+    });
+    this.services.document.querySelectorAll("[data-pan-tool]").forEach((button) => {
+      button.disabled = !this.screenId || this.isInteractionDisabled();
+      button.setAttribute("aria-pressed", String(this.panToolActive));
     });
     this.services.document.querySelectorAll("[data-scale-type]").forEach((button) => {
       button.disabled = !this.screenId || this.isInteractionDisabled();
       button.setAttribute("aria-pressed", String(button.dataset.scaleType === this.scaleType));
     });
+    this.services.document.querySelectorAll("[data-canvas-action]").forEach((button) => {
+      button.disabled = !this.screenId || this.isInteractionDisabled();
+      button.setAttribute(
+        "aria-pressed",
+        String(this.isCanvasActionEnabled(button.dataset.canvasAction))
+      );
+    });
+    this.services.document.querySelectorAll("[data-selection-padding]").forEach((input) => {
+      input.disabled = !this.screenId || this.isInteractionDisabled();
+      input.setAttribute("aria-invalid", String(this.selectionPaddingInvalid));
+    });
+    this.services.document.querySelectorAll("[data-selection-border-width]").forEach((input) => {
+      input.disabled = !this.screenId || this.isInteractionDisabled();
+      input.setAttribute("aria-invalid", String(this.selectionBorderWidthInvalid));
+    });
+    const preview = this.services.byId?.("screen-preview");
+    preview?.classList?.toggle("resize-mode-disabled", this.scaleType === null);
+    preview?.classList?.toggle("positive-scale-mode", this.scaleType === "positive");
+    preview?.classList?.toggle("rotation-disabled", !this.rotationEnabled);
+  }
+
+  /** Sets non-negative canvas-pixel padding around selected placement bounds. */
+  setSelectionPadding(value) {
+    const rawValue = String(value).trim();
+    const padding = Number(rawValue);
+    this.selectionPaddingInvalid = rawValue === "" ||
+      !Number.isFinite(padding) || padding < 0;
+    const error = this.services.byId?.("screen-canvas-selection-padding-error");
+    if (error) {
+      error.textContent = this.selectionPaddingInvalid
+        ? "Enter a non-negative number of pixels."
+        : "";
+    }
+    this.updateControls();
+    if (this.selectionPaddingInvalid ||
+        !this.screenId || this.isInteractionDisabled() ||
+        padding === this.selectionPadding) return;
+    this.selectionPadding = padding;
+    this.services.setSelectionPadding?.(padding);
+  }
+
+  /** Sets non-negative screen-pixel thickness for selected placement outlines. */
+  setSelectionBorderWidth(value) {
+    const rawValue = String(value).trim();
+    const borderWidth = Number(rawValue);
+    this.selectionBorderWidthInvalid = rawValue === "" ||
+      !Number.isFinite(borderWidth) || borderWidth < 0;
+    const error = this.services.byId?.("screen-canvas-selection-border-width-error");
+    if (error) {
+      error.textContent = this.selectionBorderWidthInvalid
+        ? "Enter a non-negative number of pixels."
+        : "";
+    }
+    this.updateControls();
+    if (this.selectionBorderWidthInvalid ||
+        !this.screenId || this.isInteractionDisabled() ||
+        borderWidth === this.selectionBorderWidth) return;
+    this.selectionBorderWidth = borderWidth;
+    this.services.setSelectionBorderWidth?.(borderWidth);
   }
 
   /** Selects the scale type and updates the related editor state. */
-  selectScaleType(scaleType) {
-    if (!SCALE_TYPES.has(scaleType) || !this.screenId || this.isInteractionDisabled()) return;
-    this.scaleType = scaleType;
+  selectScaleType(scaleType, toggle = false) {
+    if ((scaleType !== null && !SCALE_TYPES.has(scaleType)) ||
+        !this.screenId || this.isInteractionDisabled()) return;
+    this.scaleType = toggle && this.scaleType === scaleType ? null : scaleType;
+    this.services.setScaleType?.(this.scaleType);
     this.updateControls();
+  }
+
+  /** Temporarily suspends selection when the host activates pan modification. */
+  setPanModifierActive(isActive) {
+    if (this.panModifierActive === Boolean(isActive)) return;
+    this.panModifierActive = Boolean(isActive);
+    if (this.panModifierActive) {
+      this.drawing = null;
+      this.clearRectangle();
+    }
+    this.services.setSelectionTool?.(this.activeSelectionTool);
+    this.services.setPanToolActive?.(this.isPanActive);
+    this.render();
+    this.updateControls();
+  }
+
+  /** Returns the current selection type unless a pan mode suspends it. */
+  get activeSelectionTool() {
+    return this.isPanActive ? null : this.tool;
+  }
+
+  /** Returns whether Pan is active explicitly or as a temporary modifier. */
+  get isPanActive() {
+    return this.panToolActive || this.panModifierActive;
+  }
+
+  /** Toggles one placement action without changing selection or other actions. */
+  toggleCanvasAction(action) {
+    if (!["move", "rotate"].includes(action) ||
+        !this.screenId || this.isInteractionDisabled()) return;
+    if (action === "move") {
+      this.moveEnabled = !this.moveEnabled;
+      this.services.setMoveEnabled?.(this.moveEnabled);
+    } else {
+      this.rotationEnabled = !this.rotationEnabled;
+      this.services.setRotationEnabled?.(this.rotationEnabled);
+    }
+    this.updateControls();
+  }
+
+  /** Returns whether the requested placement action is enabled. */
+  isCanvasActionEnabled(action) {
+    return action === "move" ? this.moveEnabled : this.rotationEnabled;
   }
 
   /** Checks whether the active view disables Screen selection interactions. */
   isInteractionDisabled() {
+    const viewModeDisablesInteractions = !this.state.allowViewModeInteractions &&
+      (this.state.viewingMaterialFile || this.state.viewingWorkflow);
     return this.state.isRenderOnly ||
       this.state.viewingProject ||
-      this.state.viewingMaterialFile ||
-      this.state.viewingWorkflow ||
+      viewModeDisablesInteractions ||
       this.state.viewingTheme ||
       this.state.viewingSpec;
   }
@@ -108,7 +259,7 @@ export class ScreenSelectionController {
     const highestPlacementLayer = [...content.querySelectorAll(":scope > .material-frame")]
       .reduce((highest, frame) => Math.max(highest, Number(frame.style.zIndex) || 0), 0);
     this.overlay.style.zIndex = String(highestPlacementLayer + 1);
-    const enabled = this.tool === "marquee" &&
+    const enabled = this.activeSelectionTool === "marquee" &&
       Boolean(this.screenId) &&
       !this.isInteractionDisabled();
     this.overlay.style.pointerEvents = enabled ? "auto" : "none";
@@ -139,7 +290,7 @@ export class ScreenSelectionController {
   onPointerDown(event) {
     if (this.isInteractionDisabled() ||
         !this.overlay ||
-        this.tool !== "marquee" ||
+        this.activeSelectionTool !== "marquee" ||
         event.button !== 0 ||
         !Number.isFinite(event.clientX) ||
         !Number.isFinite(event.clientY)) return;
@@ -207,24 +358,28 @@ export class ScreenSelectionController {
     const path = this.readPath(hitFrame?.dataset?.instancePath);
     if (!path) {
       this.services.closePlacementContextMenu?.();
-      this.services.openBackgroundContextMenu?.(event);
+      const context = this.services.getContextMenuContext?.(event, null, hitFrame);
+      if (context) this.services.openBackgroundContextMenu?.(context);
       return;
     }
+    const context = this.services.getContextMenuContext?.(event, path, hitFrame);
+    if (!context) return;
     event.preventDefault();
     event.stopPropagation();
-    this.services.openPlacementContextMenu?.(event, path);
+    this.services.openPlacementContextMenu?.(context);
   }
 
   /** Clears placement selection when the user clicks empty Screen canvas space. */
   onClick(event) {
-    if (this.isInteractionDisabled() || this.tool !== "select" || event.button !== 0) return;
+    if (this.isInteractionDisabled() ||
+        this.activeSelectionTool !== "select" || event.button !== 0) return;
     if (this.getHitFrame(event)) return;
     this.services.selectInstances([]);
   }
 
   /** Opens the spec associated with the placement or Screen under a double-click. */
   onDoubleClick(event) {
-    if (this.isInteractionDisabled() || this.tool !== "select" ||
+    if (this.isInteractionDisabled() || this.activeSelectionTool !== "select" ||
         event.button !== 0 || event.detail !== 2 ||
         this.isInteractiveDoubleClickTarget(event)) return;
     event.preventDefault();

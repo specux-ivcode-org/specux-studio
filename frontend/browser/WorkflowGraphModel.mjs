@@ -13,7 +13,7 @@ const BARE_NODE = new RegExp(
   `^\\s*(${MERMAID_ID})\\s*(?::::(${MERMAID_ID}))?\\s*;?\\s*$`
 );
 const EDGE_DECLARATION = new RegExp(
-  `^\\s*(${MERMAID_ID})\\s*-->\\s*(?:\\|\\s*(.*?)\\s*\\|\\s*)?(${MERMAID_ID})\\s*;?\\s*$`
+  `^\\s*(${MERMAID_ID})\\s*(-->|-\\.->|==>)\\s*(?:\\|\\s*(.*?)\\s*\\|\\s*)?(${MERMAID_ID})\\s*;?\\s*$`
 );
 const SPECUX_CLICK_DIRECTIVE = new RegExp(
   `^\\s*click\\s+(${MERMAID_ID})\\s+href\\s+"(specux:[^"]+)"(?:\\s+"[^"]*")?\\s*$`,
@@ -22,6 +22,27 @@ const SPECUX_CLICK_DIRECTIVE = new RegExp(
 const WORKFLOW_ROOT_CLASS = "workflowRoot";
 const LEGACY_ROOT_CLASS = "workflow-root-node";
 const MERMAID_ROOT_GROUP_CLASS = "root";
+export const WORKFLOW_NODE_SHAPES = Object.freeze([
+  { value: "rectangle", label: "Rectangle" },
+  { value: "stadium", label: "Stadium" },
+  { value: "double-circle", label: "Double circle" }
+]);
+const WORKFLOW_NODE_SHAPE_VALUES = new Set(
+  WORKFLOW_NODE_SHAPES.map(({ value }) => value)
+);
+export const WORKFLOW_EDGE_TYPES = Object.freeze([
+  { value: "arrow", label: "Solid arrow" },
+  { value: "dotted-arrow", label: "Dotted/dashed arrow" },
+  { value: "thick-arrow", label: "Thick arrow" }
+]);
+const WORKFLOW_EDGE_SYNTAX = new Map([
+  ["arrow", "-->"],
+  ["dotted-arrow", "-.->"],
+  ["thick-arrow", "==>"]
+]);
+const WORKFLOW_EDGE_TYPE_BY_SYNTAX = new Map(
+  [...WORKFLOW_EDGE_SYNTAX].map(([type, syntax]) => [syntax, type])
+);
 const CLASS_DEFINITION = new RegExp(
   `^\\s*classDef\\s+(${MERMAID_ID})\\b.*$`,
   "i"
@@ -140,16 +161,19 @@ function parseWorkflowClickLine(line, lineNumber, context) {
 /** Adds one supported directed edge to the parsed graph. */
 function parseWorkflowEdgeLine(line, match, context) {
   const sourceNode = ensureWorkflowNode(context, match[1]);
-  const targetNode = ensureWorkflowNode(context, match[3]);
-  const label = match[2] ?? "";
+  const type = WORKFLOW_EDGE_TYPE_BY_SYNTAX.get(match[2]);
+  const targetNode = ensureWorkflowNode(context, match[4]);
+  const label = match[3] ?? "";
   const edge = {
     id: `edge-${context.nextEdgeId++}`,
     source: sourceNode.id,
     target: targetNode.id,
     label,
+    type,
     originalSource: sourceNode.id,
     originalTarget: targetNode.id,
     originalLabel: label,
+    originalType: type,
     originalIndent: line.match(/^\s*/)[0],
     originalLine: line
   };
@@ -370,7 +394,8 @@ export function addWorkflowEdge(graph, source, target, label = "") {
     id: createEdgeId(graph),
     source,
     target,
-    label
+    label,
+    type: "arrow"
   };
   graph.edges.push(edge);
   const itemIndex = graph.items.findIndex((item) =>
@@ -389,6 +414,18 @@ export function removeWorkflowEdge(graph, edgeId) {
   if (!edge) return false;
   graph.edges = graph.edges.filter((candidate) => candidate !== edge);
   graph.items = graph.items.filter((item) => !(item.type === "edge" && item.edge === edge));
+  return true;
+}
+
+/** Changes one edge to a supported Mermaid line or arrow type. */
+export function setWorkflowEdgeType(graph, edgeId, type) {
+  const edge = graph.edges.find((candidate) => candidate.id === edgeId);
+  if (!edge) throw new Error(`Workflow edge "${edgeId}" does not exist.`);
+  if (!WORKFLOW_EDGE_SYNTAX.has(type)) {
+    throw new Error(`Unsupported workflow edge type "${type}".`);
+  }
+  if (edge.type === type) return false;
+  edge.type = type;
   return true;
 }
 
@@ -414,6 +451,18 @@ export function setWorkflowNodeTarget(graph, nodeId, target) {
     const firstDirective = graph.items.findIndex((item) => item.type === "directive");
     graph.items.splice(firstDirective < 0 ? graph.items.length : firstDirective, 0, directive);
   }
+}
+
+/** Changes one node to a shape supported by the graph serializer. */
+export function setWorkflowNodeShape(graph, nodeId, shape) {
+  const node = graph.nodes.find((candidate) => candidate.id === nodeId);
+  if (!node) throw new Error(`Workflow node "${nodeId}" does not exist.`);
+  if (!WORKFLOW_NODE_SHAPE_VALUES.has(shape)) {
+    throw new Error(`Unsupported workflow node shape "${shape}".`);
+  }
+  if (node.shape === shape) return false;
+  node.shape = shape;
+  return true;
 }
 
 /** Merges a dropped target only when its Screen and normalized state are compatible. */
@@ -510,11 +559,13 @@ function serializeWorkflowNode(item) {
 function serializeWorkflowEdge(item) {
   const edge = item.edge;
   if (edge.originalLine && edge.source === edge.originalSource &&
-      edge.target === edge.originalTarget && edge.label === edge.originalLabel) {
+      edge.target === edge.originalTarget && edge.label === edge.originalLabel &&
+      edge.type === edge.originalType) {
     return edge.originalLine;
   }
+  const syntax = WORKFLOW_EDGE_SYNTAX.get(edge.type);
   const label = edge.label ? `|${edge.label}| ` : " ";
-  return `${edge.originalIndent || ""}${edge.source} -->${label}${edge.target}`;
+  return `${edge.originalIndent || ""}${edge.source} ${syntax}${label}${edge.target}`;
 }
 
 /** Marks source that contains syntax the structured editor cannot safely rewrite. */

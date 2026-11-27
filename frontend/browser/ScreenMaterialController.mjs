@@ -1,14 +1,11 @@
-import { nextMaterialPosition } from "./MaterialCanvas.mjs";
 import { getMaterialDefaultSize } from "./MaterialDefaults.mjs";
-import { BASE_LAYER_ID, normalizeScreenLayers } from "../../shared/ScreenLayers.mjs";
+import { normalizeScreenLayers } from "../../shared/ScreenLayers.mjs";
 import {
-  createScreenPlacementGroup,
   getScreenPlacementAtPath,
-  getScreenPlacementLocation,
   getScreenPlacementPathById,
   isScreenGroup,
-  ungroupScreenPlacement
 } from "../../shared/ScreenGroups.mjs";
+import { ScreenCanvasModel } from "./ScreenCanvasModel.mjs";
 
 /** Coordinates Material placement, editing, grouping, and visibility on a Screen. */
 export class ScreenMaterialController {
@@ -88,8 +85,7 @@ export class ScreenMaterialController {
     const placementPosition = position ||
       services.getVisibleCanvasPlacementPosition?.(size) ||
       null;
-    const material = this.createPlacement(
-      screen,
+    const material = this.getCanvasModel(screen).createPlacement(
       definition,
       filePath,
       size,
@@ -101,94 +97,33 @@ export class ScreenMaterialController {
     services.selectInstance([materials.length - 1], null);
   }
 
-  /** Creates a Screen placement with its Material reference and default geometry. */
-  createPlacement(screen, definition, filePath, size, position) {
-    const materials = screen.data.materials;
-    const layerId = this.getDefaultLayerId(screen);
-    return {
-      id: this.getUniquePlacementId(materials, definition.id),
-      src: filePath,
-      ...this.getDefaultAttributes(definition.data.attributes),
-      position: this.getPlacementPosition(position, materials, size),
-      size,
-      rotation: 0,
-      layer: layerId
-    };
-  }
-
-  /** Returns the unique placement id. */
-  getUniquePlacementId(materials, baseId) {
-    let id = baseId;
-    for (let suffix = 2; getScreenPlacementPathById(materials, id); suffix += 1) {
-      id = `${baseId}-${suffix}`;
-    }
-    return id;
-  }
-
-  /** Returns the default attributes. */
-  getDefaultAttributes(attributes = {}) {
-    const values = Object.fromEntries(
-      Object.entries(attributes)
-        .filter(([, attribute]) =>
-          attribute.overridable === true && Object.hasOwn(attribute, "default")
-        )
-        .map(([name, attribute]) => [name, attribute.default])
-    );
-    return Object.keys(values).length ? { attributes: values } : {};
-  }
-
-  /** Returns the placement position. */
-  getPlacementPosition(position, materials, size) {
-    if (Number.isFinite(position?.x) && Number.isFinite(position?.y)) {
-      return {
-        x: Math.max(0, Math.round(position.x)),
-        y: Math.max(0, Math.round(position.y))
-      };
-    }
-    return nextMaterialPosition(materials, size);
-  }
-
-  /** Returns the first configured layer ID or the default base layer ID. */
-  getDefaultLayerId(screen) {
-    const layerId = screen.data.layers.find((layer) => layer.id === BASE_LAYER_ID)?.id ||
-      screen.data.layers[0]?.id;
-    if (!layerId) throw new Error("The Screen must have a layer before adding a Material.");
-    return layerId;
-  }
-
   /** Creates a Screen layer with a unique ID and default properties. */
   async createLayer() {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    normalizeScreenLayers(screen.data);
-    let suffix = 1;
-    while (screen.data.layers.some((layer) => layer.id === `layer-${suffix}`)) suffix += 1;
-    const layer = { id: `layer-${suffix}`, name: `Layer ${suffix}` };
-    screen.data.layers.unshift(layer);
+    const layerId = this.getCanvasModel(screen).createLayer();
     await this.commitLayerChange(screen);
-    return layer.id;
+    return layerId;
   }
 
   /** Renames the layer in the current project data. */
   async renameLayer(layerId, name) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    const layer = this.getLayer(screen, layerId);
-    const nextName = name.trim();
-    if (!nextName) throw new Error("Layer names cannot be empty.");
-    layer.name = nextName;
+    this.getCanvasModel(screen).renameLayer(layerId, name);
     await this.commitLayerChange(screen);
   }
 
   /** Sets the layer visibility from the supplied data. */
   async setLayerVisibility(layerId, visible) {
     const screen = this.getActiveScreen();
-    const layer = this.getLayer(screen, layerId);
+    const layer = this.getCanvasModel(screen).getLayer(layerId);
     const stateId = this.services.getActivePreviewStateId?.(screen.data) || "default";
     if (this.services.setPreviewLayerVisibility) {
       this.services.setPreviewLayerVisibility(screen, layer, visible, stateId);
-    } else if (visible) delete layer.visible;
-    else layer.visible = false;
+    } else {
+      this.getCanvasModel(screen).setLayerVisibility(layerId, visible);
+    }
     await this.commitLayerChange(screen);
   }
 
@@ -196,11 +131,7 @@ export class ScreenMaterialController {
   async moveLayer(layerId, direction) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    const layers = screen.data.layers || [];
-    const index = layers.findIndex((layer) => layer.id === layerId);
-    const nextIndex = index + direction;
-    if (index < 0 || nextIndex < 0 || nextIndex >= layers.length) return;
-    [layers[index], layers[nextIndex]] = [layers[nextIndex], layers[index]];
+    if (!this.getCanvasModel(screen).moveLayer(layerId, direction)) return;
     await this.commitLayerChange(screen);
   }
 
@@ -208,18 +139,7 @@ export class ScreenMaterialController {
   async reorderLayer(layerId, targetLayerId, insertAfter) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    const layers = screen.data.layers;
-    if (layerId === targetLayerId) return;
-    const fromIndex = layers.findIndex((layer) => layer.id === layerId);
-    if (fromIndex < 0) throw new Error(`Layer "${layerId}" is no longer available.`);
-    if (!layers.some((layer) => layer.id === targetLayerId)) {
-      throw new Error(`Layer "${targetLayerId}" is no longer available.`);
-    }
-    const previousOrder = layers.map((layer) => layer.id);
-    const [layer] = layers.splice(fromIndex, 1);
-    const targetIndex = layers.findIndex((candidate) => candidate.id === targetLayerId);
-    layers.splice(targetIndex + (insertAfter ? 1 : 0), 0, layer);
-    if (layers.every((candidate, index) => candidate.id === previousOrder[index])) return;
+    if (!this.getCanvasModel(screen).reorderLayer(layerId, targetLayerId, insertAfter)) return;
     await this.commitLayerChange(screen);
   }
 
@@ -232,22 +152,12 @@ export class ScreenMaterialController {
   async movePlacement(path, direction) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    const { siblings, index } = getScreenPlacementLocation(screen.data.materials, path);
+    const model = this.getCanvasModel(screen);
     const selectedId = getScreenPlacementAtPath(
       screen.data.materials,
       this.state.activeInstancePath || []
     )?.id;
-    const layerId = screen.data.materials[path[0]]?.layer;
-    const ordered = siblings
-      .map((candidate, siblingIndex) => ({ candidate, siblingIndex }))
-      .filter(({ candidate }) =>
-        path.length > 1 || candidate.layer === layerId
-      );
-    const layerIndex = ordered.findIndex(({ siblingIndex }) => siblingIndex === index);
-    const next = ordered[layerIndex + direction];
-    if (!next) return;
-    [siblings[index], siblings[next.siblingIndex]] =
-      [siblings[next.siblingIndex], siblings[index]];
+    if (!model.movePlacement(path, direction)) return;
     await this.commitPlacementChange(screen, selectedId);
   }
 
@@ -263,26 +173,12 @@ export class ScreenMaterialController {
   async reorderPlacement(path, targetPath, insertAfter) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    const materials = screen.data.materials;
-    const { parentPath, siblings, index, placement: moving } =
-      getScreenPlacementLocation(materials, path);
-    const targetLocation = getScreenPlacementLocation(materials, targetPath);
+    const model = this.getCanvasModel(screen);
     const selectedId = getScreenPlacementAtPath(
-      materials,
+      screen.data.materials,
       this.state.activeInstancePath || []
     )?.id;
-    if (parentPath.length !== targetLocation.parentPath.length ||
-        !parentPath.every((part, partIndex) => part === targetLocation.parentPath[partIndex])) {
-      throw new Error("Placements can only be reordered among siblings.");
-    }
-    if (!moving) throw new Error("The Material placement is no longer available.");
-    const target = targetLocation.placement;
-    if (!target) throw new Error("The target placement is no longer available.");
-    if (moving === target) return;
-    siblings.splice(index, 1);
-    const targetIndex = siblings.indexOf(target);
-    if (parentPath.length === 0) moving.layer = target.layer;
-    siblings.splice(targetIndex + (insertAfter ? 1 : 0), 0, moving);
+    if (!model.reorderPlacement(path, targetPath, insertAfter)) return;
     await this.commitPlacementChange(screen, selectedId);
   }
 
@@ -290,24 +186,13 @@ export class ScreenMaterialController {
   async deleteLayer(layerId) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    const layers = screen.data.layers || [];
-    const index = layers.findIndex((layer) => layer.id === layerId);
-    if (index < 0) throw new Error(`Layer "${layerId}" is no longer available.`);
-    if (layers.length <= 1) {
-      throw new Error("At least one layer must remain on a Screen.");
-    }
-    layers.splice(index, 1);
+    const model = this.getCanvasModel(screen);
     const materials = screen.data.materials;
     const selectedId = getScreenPlacementAtPath(
       materials,
       this.state.activeInstancePath || []
     )?.id;
-    const removedPlacementIds = materials
-      .filter((material) => material.layer === layerId)
-      .flatMap((material) => this.getPlacementIds(material));
-    for (let materialIndex = materials.length - 1; materialIndex >= 0; materialIndex -= 1) {
-      if (materials[materialIndex].layer === layerId) materials.splice(materialIndex, 1);
-    }
+    const removedPlacementIds = model.deleteLayer(layerId);
     this.services.removePlacementStateOverrides?.(screen, removedPlacementIds, [layerId]);
     await this.commitLayerChange(screen);
     if (selectedId && getScreenPlacementPathById(materials, selectedId)) {
@@ -326,13 +211,7 @@ export class ScreenMaterialController {
   async assignPlacementLayer(path, layerId) {
     const screen = this.getActiveScreen();
     this.requireDefaultState(screen);
-    if (path.length !== 1) {
-      throw new Error("A placement inside a group inherits its layer from that group.");
-    }
-    const material = getScreenPlacementAtPath(screen.data.materials, path);
-    if (!material) throw new Error("The Material placement is no longer available.");
-    this.getLayer(screen, layerId);
-    material.layer = layerId;
+    this.getCanvasModel(screen).assignPlacementLayer(path, layerId);
     await this.commitLayerChange(screen);
   }
 
@@ -343,12 +222,14 @@ export class ScreenMaterialController {
     this.services.beginEditTransaction?.();
     try {
       const previousPlacements = structuredClone(screen.data.materials);
-      const id = this.getUniqueGroupId(screen.data.materials);
+      const model = this.getCanvasModel(screen);
+      const id = model.getUniqueGroupId();
       const stateSnapshots = this.captureNamedStatePlacements(screen);
       for (const { stateId, placements } of stateSnapshots) {
-        createScreenPlacementGroup(placements, paths, id);
+        new ScreenCanvasModel({ layers: screen.data.layers, materials: placements })
+          .groupPlacements(paths, id);
       }
-      const { path } = createScreenPlacementGroup(screen.data.materials, paths, id);
+      const path = model.groupPlacements(paths, id);
       for (const { stateId, placements } of stateSnapshots) {
         this.services.persistStatePlacements?.(screen, placements, stateId);
       }
@@ -381,7 +262,7 @@ export class ScreenMaterialController {
       const stateSnapshots = this.captureNamedStatePlacements(screen);
       const stateChildVisibility = this.captureUngroupedStateVisibility(stateSnapshots, path, screen);
       this.applyBaseUngroupVisibility(screen, path);
-      const children = ungroupScreenPlacement(screen.data.materials, path);
+      const children = this.getCanvasModel(screen).ungroupPlacement(path);
       if (groupId) this.services.removePlacementStateOverrides?.(screen, [groupId]);
       for (const { stateId, placements } of stateSnapshots) {
         this.services.persistStatePlacements?.(screen, placements, stateId);
@@ -408,7 +289,8 @@ export class ScreenMaterialController {
     for (const { stateId, placements } of stateSnapshots) {
       const stateGroup = getScreenPlacementAtPath(placements, path);
       if (stateGroup) this.captureGroupChildVisibility(stateChildVisibility, stateGroup, stateId, screen);
-      ungroupScreenPlacement(placements, path);
+      new ScreenCanvasModel({ layers: screen.data.layers, materials: placements })
+        .ungroupPlacement(path);
     }
     return stateChildVisibility;
   }
@@ -463,20 +345,14 @@ export class ScreenMaterialController {
       throw new Error("Select a Material placement before deleting it.");
     }
     this.requireDefaultState(screen);
-    const selectedPaths = this.getTopLevelSelectedPaths(paths);
-    if (!selectedPaths.length) {
+    const model = this.getCanvasModel(screen);
+    if (!model.getTopLevelSelectedPaths(paths).length) {
       throw new Error("Select a Material placement before deleting it.");
-    }
-
-    for (const path of selectedPaths) {
-      getScreenPlacementLocation(screen.data.materials, path);
     }
 
     services.beginEditTransaction?.();
     try {
-      const selectedPathKeys = new Set(selectedPaths.map((path) => path.join(".")));
-      const removedPlacementIds = [];
-      this.removeSelectedPlacements(screen.data.materials, [], selectedPathKeys, removedPlacementIds);
+      const removedPlacementIds = model.removePlacements(paths);
       services.removePlacementStateOverrides?.(screen, removedPlacementIds);
       services.selectInstance?.([], null);
       services.markEdited(screen.file);
@@ -484,53 +360,6 @@ export class ScreenMaterialController {
     } finally {
       services.endEditTransaction?.();
     }
-  }
-
-  /** Removes selected descendants when an ancestor is also selected. */
-  getTopLevelSelectedPaths(paths) {
-    const candidates = paths
-      .filter((path) => Array.isArray(path) && path.length > 0 &&
-        path.every((index) => Number.isInteger(index) && index >= 0))
-      .map((path) => [...path]);
-    const unique = candidates.filter((path, index) =>
-      candidates.findIndex((candidate) =>
-        candidate.length === path.length && candidate.every((indexValue, pathIndex) =>
-          indexValue === path[pathIndex]
-        )
-      ) === index
-    );
-    return unique.filter((path) => !unique.some((candidate) =>
-      candidate.length < path.length &&
-      candidate.every((index, pathIndex) => index === path[pathIndex])
-    ));
-  }
-
-  /** Removes selected paths from a placement tree without invalidating sibling paths. */
-  removeSelectedPlacements(siblings, parentPath, selectedPathKeys, removedPlacementIds) {
-    let removedAny = false;
-    for (let index = siblings.length - 1; index >= 0; index -= 1) {
-      const path = [...parentPath, index];
-      const placement = siblings[index];
-      if (selectedPathKeys.has(path.join("."))) {
-        removedPlacementIds.push(...this.getPlacementIds(placement));
-        siblings.splice(index, 1);
-        removedAny = true;
-        continue;
-      }
-      if (!isScreenGroup(placement)) continue;
-      const removedChild = this.removeSelectedPlacements(
-        placement.children,
-        path,
-        selectedPathKeys,
-        removedPlacementIds
-      );
-      if (removedChild && placement.children.length === 0) {
-        siblings.splice(index, 1);
-        removedPlacementIds.push(placement.id);
-      }
-      removedAny ||= removedChild;
-    }
-    return removedAny;
   }
 
   /** Returns the active screen. */
@@ -541,6 +370,11 @@ export class ScreenMaterialController {
     return screen;
   }
 
+  /** Creates a domain model over the active Screen data without Studio services. */
+  getCanvasModel(screen) {
+    return new ScreenCanvasModel(screen.data);
+  }
+
   /** Updates the default state for the current editor state. */
   requireDefaultState(screen = this.getActiveScreen()) {
     if ((this.services.getActivePreviewStateId?.(screen.data) || "default") !== "default") {
@@ -548,36 +382,10 @@ export class ScreenMaterialController {
     }
   }
 
-  /** Returns the layer. */
-  getLayer(screen, layerId) {
-    const layer = screen.data.layers?.find((candidate) => candidate.id === layerId);
-    if (!layer) throw new Error(`Layer "${layerId}" is no longer available.`);
-    return layer;
-  }
-
   /** Updates the layer change for the current editor state. */
   async commitLayerChange(screen) {
     this.services.markEdited(screen.file);
     await this.services.renderScreen(this.state.activeScreenIndex);
-  }
-
-  /** Returns the unique group id. */
-  getUniqueGroupId(placements) {
-    let suffix = 1;
-    let id = "group";
-    while (getScreenPlacementPathById(placements, id)) {
-      suffix += 1;
-      id = `group-${suffix}`;
-    }
-    return id;
-  }
-
-  /** Returns the placement ids. */
-  getPlacementIds(placement) {
-    return [
-      placement.id,
-      ...(placement.children || []).flatMap((child) => this.getPlacementIds(child))
-    ];
   }
 
   /** Captures the named state placements for the current editor state. */

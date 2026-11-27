@@ -960,6 +960,12 @@
       font-size: 11px;
       font-weight: 600;
     }
+    .screen-action-toggle-button {
+      width: auto;
+      padding: 0 9px;
+      font-size: 11px;
+      font-weight: 600;
+    }
     .screen-selection-tool-button[aria-pressed="true"] {
       border-color: var(--studio-focus);
       color: var(--ui-primary-strong);
@@ -2031,6 +2037,10 @@
     }
     .workflow-diagram svg g.node { cursor: grab; touch-action: none; }
     .workflow-diagram svg g.node:active { cursor: grabbing; }
+    .workflow-diagram.workflow-move-disabled svg g.node {
+      cursor: pointer;
+      touch-action: auto;
+    }
     .workflow-diagram .workflow-connect-handle {
       cursor: crosshair;
       pointer-events: all;
@@ -2115,12 +2125,14 @@
         var(--workflow-grid-minor-size, 20px) var(--workflow-grid-minor-size, 20px),
         var(--workflow-grid-major-size, 100px) var(--workflow-grid-major-size, 100px);
       background-repeat: repeat;
-      cursor: grab;
+      cursor: auto;
       touch-action: none;
     }
     .workflow-diagram.pan-ready { cursor: grab; }
     .workflow-diagram.is-panning { cursor: grabbing; }
     .workflow-diagram.workflow-add-node-armed { cursor: crosshair; }
+    #workflow-add-node[draggable="true"] { cursor: grab; }
+    #workflow-add-node[draggable="true"]:active { cursor: grabbing; }
     .workflow-diagram .workflow-add-node-preview { opacity: .8; }
     .workflow-diagram .workflow-add-node-preview rect {
       fill: var(--panel);
@@ -2143,22 +2155,72 @@
     }
     .workflow-diagram .workflow-linked-node { cursor: pointer; }
     .workflow-diagram .workflow-linked-node:focus-visible { outline: 2px solid var(--studio-focus); }
-    .workflow-diagram .workflow-spec-link { cursor: pointer; }
-    .workflow-diagram .workflow-spec-link image {
+    .workflow-diagram .workflow-linked-node:focus:not(:focus-visible) { outline: none; }
+    .workflow-diagram .workflow-node-badges {
       pointer-events: none;
     }
-    .workflow-diagram .node .workflow-spec-link:not(:hover):not(.selected) circle {
-      fill: transparent !important;
-      stroke: transparent !important;
-      stroke-width: 0 !important;
-      filter: none !important;
+    .workflow-diagram .workflow-node-badge:focus {
+      outline: none;
     }
-    .workflow-diagram .node .workflow-spec-link:hover circle,
-    .workflow-diagram .node .workflow-spec-link.selected circle {
-      fill: var(--panel) !important;
-      stroke: var(--studio-focus) !important;
-      stroke-width: 1.5px !important;
-      filter: none !important;
+    .workflow-diagram .workflow-node-badge-pill,
+    .workflow-diagram .workflow-node-spec-badge-pill,
+    .workflow-diagram .workflow-node-status-badge-pill {
+      stroke-width: 1px;
+      vector-effect: non-scaling-stroke;
+    }
+    .workflow-diagram .workflow-node-badge text {
+      fill: var(--ui-text-strong);
+      font: 700 9px system-ui, sans-serif;
+      pointer-events: none;
+    }
+    .workflow-diagram .workflow-node-spec-badge text,
+    .workflow-diagram .workflow-node-status-badge.is-warning text {
+      font-size: 13px;
+    }
+    .workflow-diagram .workflow-node-spec-badge {
+      cursor: pointer;
+      pointer-events: all;
+    }
+    .workflow-diagram .workflow-node-status-badge {
+      cursor: pointer;
+      pointer-events: all;
+    }
+    .workflow-diagram .workflow-node-spec-badge-pill {
+      fill: var(--panel);
+      stroke: var(--line);
+    }
+    .workflow-diagram .workflow-node-spec-badge:hover .workflow-node-spec-badge-pill,
+    .workflow-diagram .workflow-node-spec-badge:focus-visible .workflow-node-spec-badge-pill {
+      stroke: var(--studio-focus);
+      stroke-width: 2px;
+    }
+    .workflow-diagram .workflow-node-spec-badge.is-active .workflow-node-spec-badge-pill {
+      fill: color-mix(in srgb, var(--studio-focus) 16%, var(--panel));
+      stroke: var(--studio-focus);
+    }
+    .workflow-diagram .workflow-node-spec-badge.is-active text {
+      fill: var(--studio-focus);
+    }
+    .workflow-diagram .workflow-node-status-badge.is-warning rect {
+      fill: color-mix(in srgb, var(--studio-focus) 14%, var(--panel));
+      stroke: var(--studio-focus);
+    }
+    .workflow-diagram .workflow-node-status-badge.is-warning text {
+      fill: var(--studio-focus);
+    }
+    .workflow-diagram .workflow-node-status-badge.is-mixed text {
+      font-size: 9px;
+    }
+    .workflow-diagram .workflow-node-status-badge.is-error rect {
+      fill: color-mix(in srgb, var(--ui-danger) 12%, var(--panel));
+      stroke: var(--ui-danger);
+    }
+    .workflow-diagram .workflow-node-status-badge.is-error text {
+      fill: var(--ui-danger);
+    }
+    .workflow-diagram .workflow-node-status-badge:hover rect,
+    .workflow-diagram .workflow-node-status-badge:focus-visible rect {
+      stroke-width: 2px;
     }
     .workflow-diagram .workflow-node-selection-overlay .workflow-node-selection-box {
       fill: none;
@@ -2435,13 +2497,8 @@
       display: block;
       pointer-events: auto;
     }
-    .screen-preview.theme-material-preview {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .screen-preview.theme-material-preview > .material-file-preview-sample {
-      flex: none;
+    .screen-preview.theme-material-preview > .form-content {
+      position: relative;
       min-height: 0;
       padding: 0;
     }
@@ -2646,6 +2703,10 @@
       z-index: 1;
       transform-origin: center center;
     }
+    body:has([data-canvas-action="move"][aria-pressed="false"]) .canvas.screen-editing .material-instance {
+      cursor: default;
+    }
+
     .material-instance {
       position: relative;
       width: 100%;
@@ -2723,6 +2784,11 @@
       transform-origin: center;
     }
     .material-frame:has(> .material-instance.selected) .material-control { display: block; }
+    #screen-preview.resize-mode-disabled .material-resize-control { display: none !important; }
+    #screen-preview.positive-scale-mode .material-resize-control:not([data-resize-direction="e"]):not([data-resize-direction="s"]):not([data-resize-direction="se"]) {
+      display: none !important;
+    }
+    #screen-preview.rotation-disabled .material-rotate-control { display: none !important; }
     .material-selection-outline {
       position: absolute;
       z-index: 2;

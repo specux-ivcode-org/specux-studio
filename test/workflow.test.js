@@ -248,11 +248,13 @@ test("parses explicit SpecUX workflow links", async () => {
     ].join("\n"));
   assert.equal(duplicateLinks.links.has("saveItem"), false);
   assert.match(duplicateLinks.warnings.get("saveItem"), /more than one SpecUX click directive/);
+  assert.equal(duplicateLinks.errors.has("saveItem"), true);
   const invalidTarget = parseWorkflowClickDirectives(
     'click saveItem href "specux://screen/home/screen.yml?state=not-a-state&extra=value"'
   );
   assert.equal(invalidTarget.links.has("saveItem"), false);
   assert.match(invalidTarget.warnings.get("saveItem"), /repeated placements and one state/);
+  assert.equal(invalidTarget.errors.has("saveItem"), true);
   const incompatibleStates = parseWorkflowClickDirectives(
     'click saveItem href "specux://screen/home/screen.yml?placement=save&state=default&state=edit"'
   );
@@ -405,65 +407,6 @@ test("parses explicit SpecUX workflow links", async () => {
     getAttribute: () => null,
     id: "specux-workflow-3-flowchart-node-flowchart-inner-0"
   }), "node-flowchart-inner");
-
-  const specLinkElements = [];
-  const specLinkDocument = {
-    createElementNS(namespace, tagName) {
-      const element = {
-        namespace,
-        tagName,
-        attributes: new Map(),
-        classNames: new Set(),
-        classList: {
-          add(name) { element.classNames.add(name); },
-          toggle(name, enabled) {
-            if (enabled) element.classNames.add(name);
-            else element.classNames.delete(name);
-          }
-        },
-        dataset: {},
-        children: [],
-        setAttribute(name, value) { this.attributes.set(name, value); },
-        append(...children) { this.children.push(...children); },
-        addEventListener() {}
-      };
-      return element;
-    }
-  };
-  const node = {
-    ownerDocument: specLinkDocument,
-    getAttribute: () => "saveItem",
-    getBBox: () => ({ x: 10, y: 20, width: 100, height: 40 }),
-    append(control) { specLinkElements.push(control); }
-  };
-  editor.services = { byId: () => ({ textContent: "", classList: { add() {} } }) };
-  editor.addSpecLinkControl(node, [
-    { filePath: "screens/home/specs/screen.md", references: [] },
-    { filePath: "screens/home/specs/element-save.md", references: [] }
-  ]);
-  const specLinkControl = specLinkElements[0];
-  const specIcon = specLinkControl.children.find((child) => child.tagName === "image");
-  const hitArea = specLinkControl.children.find((child) => child.tagName === "circle");
-  assert.equal(specIcon.attributes.get("href"), "/icons/spec-icon.svg");
-  assert.equal(specIcon.attributes.get("width"), "20");
-  assert.equal(specIcon.attributes.get("height"), "20");
-  assert.equal(hitArea.attributes.get("pointer-events"), "all");
-  assert.equal(hitArea.attributes.get("fill"), "transparent");
-  assert.equal(hitArea.attributes.get("r"), "12");
-  assert.equal(specLinkControl.dataset.specNodeId, "saveItem");
-  assert.equal(specLinkControl.children.some((child) => child.tagName === "text"), false);
-  editor.services = { byId: () => ({ querySelectorAll: () => [specLinkControl] }) };
-  editor.activeSpecPreview = {
-    filePath: "screens/home/specs/screen.md",
-    nodeId: "saveItem"
-  };
-  editor.updateSpecLinkSelection();
-  assert.equal(specLinkControl.classNames.has("selected"), true);
-  assert.equal(specLinkControl.attributes.get("aria-pressed"), "true");
-  editor.activeSpecPreview = null;
-  editor.updateSpecLinkSelection();
-  assert.equal(specLinkControl.classNames.has("selected"), false);
-  assert.equal(specLinkControl.attributes.get("aria-pressed"), "false");
 
   const attributes = new Map();
 
@@ -1240,7 +1183,6 @@ test("keeps the workflow layout active while rerendering a linked Screen preview
     ["material-document-editor-panel", createElement()],
     ["material-document-source", createElement()],
     ["spec-editor-panel", createElement()],
-    ["spec-source", createElement()],
     ["screen-stage", createElement()],
     ["screen-preview", createElement()]
   ]);

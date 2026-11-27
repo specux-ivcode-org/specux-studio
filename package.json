@@ -9,6 +9,10 @@
   },
   "scripts": {
     "start": "node backend/cli.js server start",
+    "screen-canvas": "node backend/cli.js server start --workbench screen",
+    "workflow-canvas": "node backend/cli.js server start --workbench workflow",
+    "test:screen-canvas": "node --test test/screen-canvas-model.test.js test/screen-canvas-renderer.test.js test/screen-selection-controller.test.js test/screen-canvas-viewport.test.js test/material-canvas.test.js test/screen-groups.test.js test/screen-canvas-focus.test.mjs test/screen-canvas-placement-drop.test.mjs test/canvas-workbench-fixtures.test.js",
+    "test:workflow-canvas": "node --test test/workflow-canvas-model.test.js test/workflow-graph-model.test.js test/workflow-graph-editor.test.js test/workflow-canvas-host.test.js test/canvas-workbench-fixtures.test.js",
     "specux": "node backend/cli.js",
     "test": "node --test",
     "lint": "eslint backend frontend --ext .js,.mjs"
