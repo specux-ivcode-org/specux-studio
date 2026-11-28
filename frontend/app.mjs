@@ -829,6 +829,8 @@ workflowEditor = new WorkflowEditor({
       target
         ? showWorkflowNode(target, workflowScreenIndex, workflowPath)
         : null,
+    updateWorkflowPlacementFocus: (picking) =>
+      specEditor.updatePreviewFocus(picking ? null : activeInstancePaths),
     onWorkflowNodeSpecBadgeClick: ({ nodeId, workflowPath }) => {
       const linkedSpecs = workflowEditor.workflowSpecLinks
         .get(workflowPath)

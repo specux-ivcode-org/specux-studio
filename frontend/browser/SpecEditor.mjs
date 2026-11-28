@@ -616,7 +616,11 @@ export class SpecEditor {
     const preview = this.services.byId("screen-preview");
     const instances = [];
     this.collectPreviewInstances(preview, null, instances);
-    const focus = this.getPreviewFocusContext(instancePath, instances);
+    const pickingPlacement = preview?.classList?.contains("workflow-placement-picking");
+    const focus = this.getPreviewFocusContext(
+      pickingPlacement ? null : instancePath,
+      instances
+    );
     const dimmedBranches = new Set();
     for (const { element, parentInstance } of instances) {
       this.resetPreviewFocus(element);

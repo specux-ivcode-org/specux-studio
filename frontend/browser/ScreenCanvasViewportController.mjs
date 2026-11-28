@@ -3,6 +3,7 @@ const CANVAS_ZOOM_CONTROL_SETS = [
   ["spec-canvas-zoom-out", "spec-canvas-zoom-reset", "spec-canvas-zoom-in"]
 ];
 const CANVAS_GRID_TOGGLE_IDS = ["screen-canvas-grid-toggle", "spec-canvas-grid-toggle"];
+const CANVAS_FIT_BUTTON_IDS = ["screen-canvas-fit-view"];
 
 const MINIMUM_ZOOM = 0.25;
 const MAXIMUM_ZOOM = 2;
@@ -81,6 +82,9 @@ export class ScreenCanvasViewportController {
       this.document.getElementById(zoomResetId)?.addEventListener("click", () =>
         this.resetCamera()
       );
+    }
+    for (const id of CANVAS_FIT_BUTTON_IDS) {
+      this.document.getElementById(id)?.addEventListener("click", () => this.fitAll());
     }
     this.bindGridToggle();
     this.updateZoomControls();
@@ -180,14 +184,21 @@ export class ScreenCanvasViewportController {
       !this.main.classList.contains("spec-editing");
   }
 
-  /** Allows left-button panning only for the Pan tool or explicit pan contexts. */
+  /** Allows panning with the Pan tool, Space, workflow/spec canvases, or empty Screen space. */
   usesLeftButtonPan(event) {
     if (event.button !== 0) return false;
     if (this.spacePressed ||
         this.panToolActive ||
         this.main?.classList.contains("workflow-editing") ||
         this.main?.classList.contains("spec-editing")) return true;
-    return false;
+    return this.isScreenEditorActive() && this.isEmptyCanvasTarget(event);
+  }
+
+  /** Checks whether a left-drag starts outside every Screen placement. */
+  isEmptyCanvasTarget(event) {
+    const path = event.composedPath?.() || [];
+    return !event.target?.closest?.(".material-frame") &&
+      !path.some((node) => node?.classList?.contains("material-frame"));
   }
 
   /** Moves the viewport by the pointer delta without changing Screen coordinates. */

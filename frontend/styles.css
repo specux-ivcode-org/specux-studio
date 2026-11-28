@@ -2023,18 +2023,6 @@
       color: var(--ui-text-medium);
       font-size: 11px;
     }
-    .workflow-target-drag-handle {
-      flex: none;
-      width: 22px;
-      min-width: 22px;
-      height: 22px;
-      padding: 0;
-      border: 1px solid var(--line);
-      border-radius: 4px;
-      color: var(--ui-text-medium);
-      background: var(--panel);
-      cursor: grab;
-    }
     .workflow-diagram svg g.node { cursor: grab; touch-action: none; }
     .workflow-diagram svg g.node:active { cursor: grabbing; }
     .workflow-diagram.workflow-move-disabled svg g.node {
@@ -2356,7 +2344,8 @@
     }
     .spec-action-button:hover { border-color: var(--studio-focus); }
     .spec-action-button:focus-visible { outline: 2px solid var(--studio-focus); outline-offset: 2px; }
-    .workflow-delete-button {
+    .workflow-delete-button,
+    .screen-state-delete {
       flex: none;
       padding: 7px 8px;
       border: 1px solid var(--studio-border);
@@ -2367,8 +2356,16 @@
       font-size: 11px;
       cursor: pointer;
     }
-    .workflow-delete-button:hover { border-color: var(--studio-focus); color: var(--studio-primary); }
-    .workflow-delete-button:focus-visible { outline: 2px solid var(--studio-focus); outline-offset: 2px; }
+    .workflow-delete-button:hover,
+    .screen-state-delete:not(:disabled):hover {
+      border-color: var(--ui-danger);
+      color: var(--ui-danger);
+    }
+    .workflow-delete-button:focus-visible,
+    .screen-state-delete:focus-visible {
+      outline: 2px solid var(--studio-focus);
+      outline-offset: 2px;
+    }
 
     .screen-preview {
       position: relative;
@@ -3232,7 +3229,7 @@
     }
     .screen-state-row {
       display: grid;
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
       min-width: 0;
       min-height: 41px;
@@ -3240,6 +3237,9 @@
       padding: 6px;
       border-bottom: 1px solid var(--line);
       background: var(--panel);
+    }
+    .screen-state-row.default-screen-state-row {
+      grid-template-columns: minmax(0, 1fr);
     }
     .screen-state-row.selected {
       background: var(--ui-primary-soft-bg);
@@ -3339,6 +3339,23 @@
       font-weight: 750;
       letter-spacing: .09em;
       text-transform: uppercase;
+    }
+
+    .workflow-node-section-title {
+      border-top: 1px solid var(--line);
+      margin-top: 20px;
+      padding-top: 12px;
+    }
+
+    .workflow-node-section-title:first-child {
+      border-top: 0;
+      margin-top: 0;
+      padding-top: 0;
+    }
+
+    .workflow-edge-empty {
+      color: var(--ui-text-soft);
+      font-size: 11px;
     }
 
     .detail-label {

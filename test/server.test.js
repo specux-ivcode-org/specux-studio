@@ -369,9 +369,15 @@ test("serves the editor root and the example project", async () => {
       const responses = await Promise.all(paths.map((pathname) => fetch(`${baseUrl}${pathname}`)));
 
       assert.ok(responses.every((response) => response.status === 200));
+      const studioPage = await fetch(`${baseUrl}/index.html`).then((r) => r.text());
       const screenPage = await fetch(`${baseUrl}/screen-canvas-workbench.html`).then((r) => r.text());
       const workflowPage = await fetch(`${baseUrl}/workflow-canvas-workbench.html`).then((r) => r.text());
+      assert.doesNotMatch(studioPage, /data-pan-tool/);
+      assert.doesNotMatch(studioPage, /data-canvas-action/);
+      assert.match(studioPage, /id="screen-canvas-fit-view"/);
       assert.match(screenPage, /ScreenCanvasWorkbench\.mjs/);
+      assert.match(screenPage, /data-canvas-action="move"/);
+      assert.match(screenPage, /data-canvas-action="rotate"/);
       assert.match(screenPage, /screen-ruler-x/);
       assert.match(screenPage, /screen-ruler-y/);
       assert.match(screenPage, /workbench-layer-list/);

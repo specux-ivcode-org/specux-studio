@@ -397,6 +397,38 @@ test("Pan pauses and restores selection while Space temporarily suspends selecti
   assert.equal(selected.length, 2);
 });
 
+test("Space temporarily pans while no selection type is active", async () => {
+  const { ScreenSelectionController } =
+    await import("../frontend/browser/ScreenSelectionController.mjs");
+  const selectionStates = [];
+  const panStates = [];
+  const controller = new ScreenSelectionController({
+    state: {},
+    services: {
+      document: { querySelectorAll: () => [] },
+      byId: () => null,
+      setSelectionTool: (tool) => selectionStates.push(tool),
+      setPanToolActive: (active) => panStates.push(active)
+    }
+  });
+  controller.screenId = "home";
+  controller.selectTool("select", true);
+  assert.equal(controller.tool, null);
+  selectionStates.length = 0;
+  panStates.length = 0;
+
+  controller.setPanModifierActive(true);
+  assert.equal(controller.isPanActive, true);
+  assert.equal(controller.activeSelectionTool, null);
+  assert.equal(controller.tool, null);
+  controller.setPanModifierActive(false);
+  assert.equal(controller.isPanActive, false);
+  assert.equal(controller.activeSelectionTool, null);
+  assert.equal(controller.tool, null);
+  assert.deepEqual(selectionStates, [null, null]);
+  assert.deepEqual(panStates, [true, false]);
+});
+
 test("Multi-select is an available selection type", async () => {
   const { ScreenSelectionController } =
     await import("../frontend/browser/ScreenSelectionController.mjs");

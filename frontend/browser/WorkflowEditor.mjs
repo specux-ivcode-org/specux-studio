@@ -1479,6 +1479,7 @@ export class WorkflowEditor {
       "workflow-placement-picking",
       active
     );
+    this.services.updateWorkflowPlacementFocus?.(active);
     if (renderInspector) this.services.renderInspector?.();
     return active;
   }

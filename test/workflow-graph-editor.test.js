@@ -954,6 +954,9 @@ test("picks linked Screen placements, preserves state, and ignores duplicates", 
   state.selectedWorkflowNodeId = "step";
   state.activeScreenIndex = 0;
   state.screens[0].data.materials = [{ id: "card" }];
+  const placementFocusUpdates = [];
+  editor.services.updateWorkflowPlacementFocus = (picking) =>
+    placementFocusUpdates.push(picking);
   const previewClasses = new Set();
   const preview = {
     classList: {
@@ -973,6 +976,7 @@ test("picks linked Screen placements, preserves state, and ignores duplicates", 
 
   assert.equal(editor.setWorkflowPlacementPicking(true), true);
   assert.equal(previewClasses.has("workflow-placement-picking"), true);
+  assert.deepEqual(placementFocusUpdates, [true]);
   const frame = {
     dataset: { instancePath: "[0]" },
     classList: { contains: (name) => name === "material-frame" }
@@ -996,6 +1000,7 @@ test("picks linked Screen placements, preserves state, and ignores duplicates", 
   assert.equal(stopped, true);
   assert.equal(editor.isWorkflowPlacementPicking(), false);
   assert.equal(previewClasses.has("workflow-placement-picking"), false);
+  assert.deepEqual(placementFocusUpdates, [true, false]);
   assert.equal(changes.length, 1);
 
   editor.toggleWorkflowPlacementPicking();

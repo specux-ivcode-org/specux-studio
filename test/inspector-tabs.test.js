@@ -469,6 +469,13 @@ test("shows the selected workflow node identity and linked target in Details", a
 
   renderer.renderSelectedWorkflowNodeDetails(panel);
 
+  assert.deepEqual(panel.children
+    .filter((child) => child.className.includes("workflow-node-section-title"))
+    .map((child) => child.textContent), [
+    "Node properties",
+    "Node Link",
+    "Edges"
+  ]);
   const details = [];
   for (let index = 0; index < panel.children.length - 1; index += 1) {
     const label = panel.children[index];
@@ -476,13 +483,17 @@ test("shows the selected workflow node identity and linked target in Details", a
     details.push([label.textContent, panel.children[index + 1].textContent]);
   }
   assert.deepEqual(details.slice(0, 6), [
+    ["Node ID", "addItem"],
     ["Name", "Add item"],
     ["Shape", "Rectangle"],
     ["Click Link", "specux://screen/home/screen.yml?placement=activity-card&state=add-item-open"],
-    ["Node ID", "addItem"],
     ["Screen", "Home (home)"],
     ["Screen State", "add-item-open"]
   ]);
+  assert.equal(panel.children.some((child) =>
+    child.className === "workflow-edge-empty" &&
+    child.textContent === "No incoming or outgoing edges"
+  ), true);
   const placementDetails = panel.children.find((child) =>
     child.className === "detail-value workflow-placement-value"
   );
@@ -559,7 +570,7 @@ test("renders removable placement badges and toggles linked-preview picking", as
   ));
 });
 
-test("renders editable workflow node Name, Click Link, Screen, and Screen State properties", async () => {
+test("renders workflow node Click Link as a read-only detail", async () => {
   const { InspectorRenderer } = await import("../frontend/browser/InspectorRenderer.mjs");
   const panel = {
     children: [],
@@ -601,7 +612,6 @@ test("renders editable workflow node Name, Click Link, Screen, and Screen State 
       isWorkflowStartNode: () => isStartNode,
       updateWorkflowNodeLabel: (value) => updates.push(["label", value]),
       updateWorkflowNodeShape: (value) => updates.push(["shape", value]),
-      updateWorkflowNodeClickLink: (value) => updates.push(["click-link", value]),
       updateWorkflowNodeScreen: (value) => updates.push(["screen", value]),
       updateWorkflowNodeState: (value) => updates.push(["state", value])
     }
@@ -616,10 +626,20 @@ test("renders editable workflow node Name, Click Link, Screen, and Screen State 
     { value: "stadium", label: "Stadium" },
     { value: "double-circle", label: "Double circle" }
   ]);
-  assert.equal(
-    fields.get("Click Link").value,
-    "specux://screen/home/screen.yml?placement=activity-card&state=editing"
-  );
+  assert.equal(fields.has("Click Link"), false);
+  const detailPairs = [];
+  for (let index = 0; index < panel.children.length - 1; index += 1) {
+    if (panel.children[index].className === "detail-label") {
+      detailPairs.push([
+        panel.children[index].textContent,
+        panel.children[index + 1].textContent
+      ]);
+    }
+  }
+  assert.ok(detailPairs.some(([label, value]) =>
+    label === "Click Link" &&
+    value === "specux://screen/home/screen.yml?placement=activity-card&state=editing"
+  ));
   assert.equal(fields.get("Screen").value, "home");
   assert.deepEqual(fields.get("Screen").options.selectOptions, [
     { value: "home", label: "Home (home)" },
@@ -632,25 +652,14 @@ test("renders editable workflow node Name, Click Link, Screen, and Screen State 
   ]);
   fields.get("Name").onChange("Updated name");
   fields.get("Shape").onChange("stadium");
-  fields.get("Click Link").onChange("specux://screen/settings/screen.yml");
   fields.get("Screen").onChange("settings");
   fields.get("Screen State").onChange("default");
   assert.deepEqual(updates, [
     ["label", "Updated name"],
     ["shape", "stadium"],
-    ["click-link", "specux://screen/settings/screen.yml"],
     ["screen", "settings"],
     ["state", "default"]
   ]);
-  const detailPairs = [];
-  for (let index = 0; index < panel.children.length - 1; index += 1) {
-    if (panel.children[index].className === "detail-label") {
-      detailPairs.push([
-        panel.children[index].textContent,
-        panel.children[index + 1].textContent
-      ]);
-    }
-  }
   assert.ok(detailPairs.some(([label, value]) =>
     label === "Node ID" && value === "addItem"
   ));
@@ -663,12 +672,11 @@ test("renders editable workflow node Name, Click Link, Screen, and Screen State 
   renderer.renderSelectedWorkflowNodeDetails(panel);
   assert.ok(fields.has("Name"));
   assert.ok(fields.has("Shape"));
-  assert.ok(fields.has("Click Link"));
+  assert.equal(fields.has("Click Link"), false);
   assert.ok(fields.has("Screen"));
   assert.ok(fields.has("Screen State"));
   assert.equal(fields.get("Name").options.disabled, true);
   assert.equal(fields.get("Shape").options.disabled, true);
-  assert.equal(fields.get("Click Link").options.disabled, true);
   assert.equal(fields.get("Screen").options.disabled, true);
   assert.equal(fields.get("Screen State").options.disabled, true);
 
@@ -856,9 +864,13 @@ test("lists connected edges without expanding attached Screen and placement prop
   assert.equal(details.some(([label]) => label === "Position"), false);
   assert.equal(details.some(([label]) => label === "Size"), false);
   assert.equal(details.some(([label]) => label === "status"), false);
-  assert.ok(panel.children.some((child) =>
-    child.textContent === "Selected workflow node"
-  ));
+  assert.deepEqual(panel.children
+    .filter((child) => child.className.includes("workflow-node-section-title"))
+    .map((child) => child.textContent), [
+    "Node properties",
+    "Node Link",
+    "Edges"
+  ]);
   const outgoingIndex = panel.children.findIndex((child) =>
     child.className === "screen-property-box workflow-edge-box" &&
     child.children[0].children[0].textContent === "Outgoing edges"
@@ -920,10 +932,10 @@ test("shows an unlinked selected workflow node and its missing target", async ()
     details.push([label.textContent, panel.children[index + 1].textContent]);
   }
   assert.deepEqual(details.slice(0, 4), [
+    ["Node ID", "draft"],
     ["Name", "Draft step"],
     ["Shape", "Rectangle"],
-    ["Click Link", "No Click Link"],
-    ["Node ID", "draft"]
+    ["Click Link", "No Click Link"]
   ]);
   assert.ok(details.some(([label, value]) =>
     label === "Target" && value === "No Screen target"

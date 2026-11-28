@@ -252,7 +252,7 @@ Workflow edges SHALL have a pointer hit target wider than the visible edge strok
 - **AND** the hit target is not treated as empty canvas for pan or node-placement gestures
 
 ### Requirement: Attach and detach Screen targets on workflow nodes
-The Studio SHALL allow users to set a node's Screen and Screen State through its Details properties and show its placement targets as removable badges in Details. Activating Add SHALL make placements on the linked Screen preview selectable; selecting one placement SHALL add its badge and exit picking mode. Add MAY be activated again to select another placement, and Done SHALL cancel an active pick. Dragging a placement from the Layers UI onto the node SHALL remain supported. A node's placement targets SHALL resolve to the same Screen and normalized state and SHALL serialize as one Mermaid `click` directive with repeated `placement` parameters. An incompatible placement selection or drop SHALL preserve the existing targets and report why it was rejected.
+The Studio SHALL allow users to set a node's Screen and Screen State through its Details properties and show its placement targets as removable badges in Details. Activating Add SHALL make placements on the linked Screen preview selectable; selecting one placement SHALL add its badge and exit picking mode. Add MAY be activated again to select another placement, and Done SHALL cancel an active pick. Placement targets SHALL be added through this Details picker, not by dragging from the Layers UI. A node's placement targets SHALL resolve to the same Screen and normalized state and SHALL serialize as one Mermaid `click` directive with repeated `placement` parameters. An incompatible placement selection SHALL preserve the existing targets and report why it was rejected.
 
 #### Scenario: Attach a placement
 - **WHEN** the user activates Add in the node's Placements Details and selects a placement on the linked Screen preview
@@ -292,8 +292,8 @@ The Studio SHALL allow users to set a node's Screen and Screen State through its
 - **THEN** the placement is removed while the node's Screen and Screen State target remain
 - **AND** the node continues to preview that Screen and state
 
-#### Scenario: Attach a placement from Layers
-- **WHEN** the user drags a placement from the Layers UI onto a workflow node
+#### Scenario: Attach a placement from Workflow Details
+- **WHEN** the user activates Add and selects a placement on the linked Screen preview
 - **THEN** the placement appears as an attached target on that node
 - **AND** the Mermaid `click` directive includes the placement with the node's Screen and state
 

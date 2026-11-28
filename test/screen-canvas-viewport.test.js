@@ -76,6 +76,7 @@ function createViewportHarness() {
     ["screen-canvas-zoom-out", new FakeElement()],
     ["screen-canvas-zoom-reset", new FakeElement()],
     ["screen-canvas-zoom-in", new FakeElement()],
+    ["screen-canvas-fit-view", new FakeElement()],
     ["screen-canvas-grid-toggle", new FakeElement()],
     ["workflow-canvas-zoom-out", new FakeElement()],
     ["workflow-canvas-zoom-reset", new FakeElement()],
@@ -325,8 +326,8 @@ test("toggles the visual Screen grid", async () => {
   assert.equal(gridToggle.title, "Show Screen grid");
 });
 
-/** Left-drag Pan waits for movement before capturing the pointer. */
-test("Pan waits for left-drag movement before capturing the pointer", async () => {
+/** Blank-canvas drags pan without stealing clicks or placement gestures. */
+test("empty canvas left-drag pans while placement left-drag remains a selection gesture", async () => {
   const { ScreenCanvasViewportController } = await import(
     "../frontend/browser/ScreenCanvasViewportController.mjs"
   );
@@ -343,7 +344,7 @@ test("Pan waits for left-drag movement before capturing the pointer", async () =
     pointerId: 8,
     clientX: 20,
     clientY: 30,
-    target: { closest: () => null },
+    target: { closest: (selector) => selector === ".material-frame" ? {} : null },
     composedPath: () => []
   });
   assert.equal(placementEvent.defaultPrevented, undefined);
@@ -358,30 +359,17 @@ test("Pan waits for left-drag movement before capturing the pointer", async () =
   });
   assert.equal(emptyCanvasEvent.defaultPrevented, undefined);
   assert.equal(harness.preview.classList.contains("is-panning"), false);
+  harness.documentObject.dispatch("pointerup", { pointerId: 9 });
 
-  controller.setPanToolActive(true);
-  const panEvent = harness.preview.dispatch("pointerdown", {
+  harness.preview.dispatch("pointerdown", {
     button: 0,
     pointerId: 10,
     clientX: 20,
     clientY: 30,
     composedPath: () => []
   });
-  assert.equal(panEvent.defaultPrevented, undefined);
-  assert.equal(harness.preview.classList.contains("is-panning"), false);
-  harness.documentObject.dispatch("pointerup", { pointerId: 10 });
-  assert.equal(harness.preview.classList.contains("is-panning"), false);
-
-  const dragStart = harness.preview.dispatch("pointerdown", {
-    button: 0,
-    pointerId: 11,
-    clientX: 20,
-    clientY: 30,
-    composedPath: () => []
-  });
-  assert.equal(dragStart.defaultPrevented, undefined);
   const panMove = harness.documentObject.dispatch("pointermove", {
-    pointerId: 11,
+    pointerId: 10,
     clientX: 35,
     clientY: 10
   });
@@ -390,6 +378,27 @@ test("Pan waits for left-drag movement before capturing the pointer", async () =
   assert.equal(harness.preview.classList.contains("is-panning"), true);
   assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "15px");
   assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "-20px");
+  harness.documentObject.dispatch("pointerup", { pointerId: 10 });
+
+  controller.setPanToolActive(true);
+  const panEvent = harness.preview.dispatch("pointerdown", {
+    button: 0,
+    pointerId: 11,
+    clientX: 20,
+    clientY: 30,
+    target: { closest: (selector) => selector === ".material-frame" ? {} : null },
+    composedPath: () => []
+  });
+  assert.equal(panEvent.defaultPrevented, undefined);
+  assert.equal(harness.preview.classList.contains("is-panning"), false);
+  harness.documentObject.dispatch("pointermove", {
+    pointerId: 11,
+    clientX: 25,
+    clientY: 35
+  });
+  assert.equal(harness.preview.classList.contains("is-panning"), true);
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "20px");
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "-15px");
 });
 
 /** Workflow mode pans on left-drag even when the gesture starts over a placement. */
@@ -757,6 +766,31 @@ test("fits within supplied zoom bounds while leaving manual zoom unrestricted", 
     () => controller.fitAll({ minZoom: 1.5, maxZoom: 1.25 }),
     RangeError
   );
+});
+
+test("Fit toolbar control frames all visible Screen placements", async () => {
+  const { ScreenCanvasViewportController } = await import(
+    "../frontend/browser/ScreenCanvasViewportController.mjs"
+  );
+  const harness = createViewportHarness();
+  const controller = new ScreenCanvasViewportController({
+    documentObject: harness.documentObject,
+    windowObject: harness.windowObject,
+    renderRulers: harness.renderRulers
+  });
+  const frame = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600 })
+  };
+  harness.preview.querySelectorAll = (selector) =>
+    selector === ".material-frame" ? [frame] : [];
+  controller.bind();
+
+  harness.elements.get("screen-canvas-fit-view").dispatch("click");
+
+  assert.ok(Math.abs(controller.zoom - 0.42) < 0.001);
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-zoom"), "0.42");
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-x"), "74.42px");
+  assert.equal(harness.preview.styleValues.get("--screen-canvas-pan-y"), "108.42px");
 });
 
 /** Empty or hidden canvas content does not move the camera or enable framing actions. */

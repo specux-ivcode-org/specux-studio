@@ -185,6 +185,30 @@ test("focuses all selected workflow placements while dimming unrelated preview b
   assert.equal(unrelated.style.getPropertyValue("filter"), "blur(1.5px)");
 });
 
+/** Workflow placement picking temporarily disables focus blur in the linked preview. */
+test("disables preview focus blur while workflow placement picking is active", async () => {
+  const { SpecEditor } = await import("../frontend/browser/SpecEditor.mjs");
+  const selected = createInstance([0]);
+  const unrelated = createInstance([1]);
+  const classes = new Set(["workflow-placement-picking"]);
+  const preview = {
+    children: [selected, unrelated],
+    classList: { contains: (name) => classes.has(name) }
+  };
+  const editor = new SpecEditor({
+    state: {},
+    services: createEditorServices(preview)
+  });
+
+  editor.updatePreviewFocus([0]);
+  assert.equal(selected.style.getPropertyValue("filter"), "");
+  assert.equal(unrelated.style.getPropertyValue("filter"), "");
+
+  classes.delete("workflow-placement-picking");
+  editor.updatePreviewFocus([0]);
+  assert.equal(unrelated.style.getPropertyValue("filter"), "blur(1.5px)");
+});
+
 /** The source overlay marks both the linked text and the Markdown section that contains it. */
 test("highlights the selected Spec link and its section in the source overlay", async () => {
   const { SpecEditor } = await import("../frontend/browser/SpecEditor.mjs");

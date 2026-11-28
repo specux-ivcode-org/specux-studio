@@ -387,12 +387,10 @@ test("renders workflows in a Screen State-style selector", async () => {
   assert.ok(panel.children.indexOf(workflowsSeparator) < panel.children.indexOf(workflowBox));
   assert.ok(workflowBox);
   assert.equal(workflowBox.children[0].children[0].textContent, "Workflows");
-  const [createButton, deleteButton] = workflowBox.children[0].children[1].children;
+  const [createButton] = workflowBox.children[0].children[1].children;
+  assert.equal(workflowBox.children[0].children[1].children.length, 1);
   assert.equal(createButton.textContent, "Create");
   assert.equal(createButton.attributes.get("aria-label"), "Create workflow");
-  assert.equal(deleteButton.textContent, "Delete");
-  assert.equal(deleteButton.attributes.get("aria-label"), "Delete selected workflow");
-  assert.equal(deleteButton.disabled, true);
 
   const workflowList = workflowBox.children[1];
   assert.equal(workflowList.className, "screen-state-list");
@@ -401,22 +399,25 @@ test("renders workflows in a Screen State-style selector", async () => {
   const [workflowRow] = workflowList.children;
   assert.equal(workflowRow.className, "screen-state-row workflow-selector-row");
   assert.equal(workflowRow.attributes.get("role"), "listitem");
-  assert.equal(workflowRow.children[0].className, "screen-state-select");
-  assert.equal(workflowRow.children[0].textContent, "add-item");
-  assert.equal(workflowRow.children[0].attributes.get("aria-pressed"), "false");
-  assert.equal(workflowRow.children.length, 1);
+  const [openWorkflow, deleteWorkflow] = workflowRow.children;
+  assert.equal(openWorkflow.className, "screen-state-select");
+  assert.equal(openWorkflow.textContent, "add-item");
+  assert.equal(openWorkflow.attributes.get("aria-pressed"), "false");
+  assert.equal(deleteWorkflow.className, "workflow-delete-button");
+  assert.equal(deleteWorkflow.textContent, "Delete");
+  assert.equal(
+    deleteWorkflow.attributes.get("aria-label"),
+    "Delete workflow screens/home/workflows/add-item.mmd"
+  );
 
-  workflowRow.children[0].listeners.get("click")();
+  openWorkflow.listeners.get("click")();
   assert.equal(workflowRow.classes.has("selected"), true);
-  assert.equal(workflowRow.children[0].attributes.get("aria-pressed"), "true");
-  assert.equal(deleteButton.disabled, false);
-  assert.equal(deleteButton.title, "Delete screens/home/workflows/add-item.mmd");
-  assert.equal(renderer.keepScreenDetails, true);
+  assert.equal(openWorkflow.attributes.get("aria-pressed"), "true");
   assert.deepEqual(workflowOpens, [[
     "screens/home/workflows/add-item.mmd",
     0
   ]]);
-  deleteButton.listeners.get("click")();
+  deleteWorkflow.listeners.get("click")();
   await Promise.resolve();
   assert.deepEqual(workflowDeletes, ["screens/home/workflows/add-item.mmd"]);
 });

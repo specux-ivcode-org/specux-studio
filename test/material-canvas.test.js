@@ -2037,25 +2037,10 @@ test("shows one-line layers above placements for the selected layer", async () =
     child.className === "layer-delete-button"
   ));
   assert.equal(placementList.children[0].dataset.materialIndex, "1");
-  assert.equal(placementList.children[0].children.length, 6);
-  const workflowTargetHandle = placementList.children[0].children.find((child) =>
+  assert.equal(placementList.children[0].children.length, 5);
+  assert.equal(placementList.children[0].children.some((child) =>
     child.className === "workflow-target-drag-handle"
-  );
-  const workflowTargetTransfer = {
-    setData(type, value) { this[type] = value; }
-  };
-  workflowTargetHandle.listeners.get("dragstart")({
-    dataTransfer: workflowTargetTransfer
-  });
-  assert.deepEqual(
-    JSON.parse(workflowTargetTransfer["application/x-specux-workflow-target"]),
-    {
-      kind: "placement",
-      screenId: "home",
-      stateId: "default",
-      placementId: "background"
-    }
-  );
+  ), false);
   assert.equal(previousSelectedPlacement.disabled, false);
   assert.equal(nextSelectedPlacement.disabled, false);
   assert.equal(previousSelectedPlacement.attributes.get("aria-label"), "Previous selected placement");
@@ -2370,6 +2355,13 @@ test("separates Screen properties from state controls and resets one state chang
   ]);
   panel.replaceChildren();
   renderer.renderScreenStatesDetails(panel, screen.data);
+  const dialogStateList = findElement(panel, (node) => node.className === "screen-state-list");
+  const dialogStateRow = dialogStateList.children.find((row) =>
+    row.children[0].textContent === "Dialog"
+  );
+  assert.equal(dialogStateRow.children[0].className, "screen-state-select");
+  assert.equal(dialogStateRow.children[0].attributes.get("aria-pressed"), "true");
+  assert.equal(dialogStateRow.children[1].className, "screen-state-delete");
   assert.equal(panel.children[0].className, "section-title");
   assert.equal(panel.children[0].textContent, "SCREEN STATE");
   const select = findElement(panel, (node) =>
@@ -2395,7 +2387,7 @@ test("separates Screen properties from state controls and resets one state chang
     node.attributes.get("aria-label") === "Create Screen State"
   );
   const deleteState = findElement(panel, (node) =>
-    node.attributes.get("aria-label") === "Delete selected Screen State"
+    node.attributes.get("aria-label") === "Delete Screen State Dialog"
   );
   assert.equal(deleteState.disabled, false);
   await createState.listeners.get("click")();
@@ -2413,14 +2405,11 @@ test("separates Screen properties from state controls and resets one state chang
   const stateList = findElement(panel, (node) => node.className === "screen-state-list");
   assert.equal(stateList.children[0].children[0].textContent, "Default");
   assert.equal(stateList.children[0].children.length, 1);
-  assert.equal(stateList.children[1].children.length, 1);
-  assert.equal(stateList.children.some((row) =>
-    row.children.some((child) => child.className === "workflow-target-drag-handle")
-  ), false);
-  const defaultDeleteState = findElement(panel, (node) =>
-    node.attributes.get("aria-label") === "Delete selected Screen State"
-  );
-  assert.equal(defaultDeleteState.disabled, true);
+  assert.equal(stateList.children[0].className.includes("default-screen-state-row"), true);
+  assert.equal(stateList.children[1].children.length, 2);
+  assert.equal(findElement(panel, (node) =>
+    node.attributes.get("aria-label") === "Delete Screen State Default"
+  ), null);
   await stateList.children[0].children[0].listeners.get("click")();
   assert.deepEqual(switchedStates, ["default"]);
   assert.equal(addedStates, 1);

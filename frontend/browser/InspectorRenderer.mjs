@@ -1,6 +1,5 @@
 import { BASE_LAYER_ID } from "../../shared/ScreenLayers.mjs";
 import {
-  getScreenPlacementIdPath,
   getScaleComponents,
   isScreenGroup,
   serializeScale
@@ -17,7 +16,6 @@ import {
 
 const LAYER_DRAG_TYPE = "application/x-specux-layer";
 const MATERIAL_DRAG_TYPE = "application/x-specux-material";
-const WORKFLOW_TARGET_DRAG_TYPE = "application/x-specux-workflow-target";
 
 /** Builds the inspector panel for the active project or editor selection. */
 export class InspectorRenderer {
@@ -27,7 +25,6 @@ export class InspectorRenderer {
     this.state = state;
     this.services = services;
     this.screenDetailsTab = "properties";
-    this.keepScreenDetails = false;
     this.selectedScreenFile = null;
     this.selectedScreenLayerId = BASE_LAYER_ID;
     this.selectedWorkflowPath = null;
@@ -45,7 +42,6 @@ export class InspectorRenderer {
     const { state, services } = this;
     const panel = services.byId("inspector-content");
     const scrollPositions = this.captureScrollPositions(panel);
-    if (!state.viewingWorkflow) this.keepScreenDetails = false;
     panel.parentElement?.classList?.toggle("layers-details-open", false);
     panel.replaceChildren();
     if (state.viewingProject) {
@@ -128,7 +124,8 @@ export class InspectorRenderer {
     if (!node) return null;
     const clickLink = parseWorkflowClickDirectives(source).clickLinks.get(nodeId) || "";
 
-    this.appendSection(panel, "Selected workflow node");
+    this.appendWorkflowNodeSection(panel, "Node properties");
+    this.appendDetail(panel, "Node ID", node.id);
     if (this.canEditWorkflowNodeProperties()) {
       services.appendEditableField(
         panel,
@@ -152,16 +149,6 @@ export class InspectorRenderer {
           disabled: !this.isWorkflowNodeEditable()
         }
       );
-      services.appendEditableField(
-        panel,
-        "Click Link",
-        clickLink,
-        (value) => services.updateWorkflowNodeClickLink(value),
-        {
-          id: "workflow-node-click-link",
-          disabled: !this.isWorkflowNodeEditable()
-        }
-      );
     } else {
       this.appendDetail(panel, "Name", node.label);
       this.appendDetail(
@@ -170,9 +157,10 @@ export class InspectorRenderer {
         WORKFLOW_NODE_SHAPES.find(({ value }) => value === node.shape)?.label ||
           node.shape
       );
-      this.appendDetail(panel, "Click Link", clickLink || "No Click Link");
     }
-    this.appendDetail(panel, "Node ID", node.id);
+
+    this.appendWorkflowNodeSection(panel, "Node Link");
+    this.appendDetail(panel, "Click Link", clickLink || "No Click Link");
     const target = this.renderWorkflowNodeTargetDetails(panel, node.id, source);
     this.renderWorkflowNodeEdges(panel, graph, node.id);
     return target;
@@ -368,6 +356,15 @@ export class InspectorRenderer {
     const nodeLabels = new Map(graph.nodes.map((node) => [node.id, node.label || node.id]));
     const outgoing = graph.edges.filter((edge) => edge.source === nodeId);
     const incoming = graph.edges.filter((edge) => edge.target === nodeId);
+    this.appendWorkflowNodeSection(panel, "Edges");
+    if (!outgoing.length && !incoming.length) {
+      panel.append(this.services.element(
+        "div",
+        "workflow-edge-empty",
+        "No incoming or outgoing edges"
+      ));
+      return;
+    }
     this.renderWorkflowNodeEdgeGroup(
       panel,
       "Outgoing edges",
@@ -574,7 +571,7 @@ export class InspectorRenderer {
     const screenStates = this.getSortedScreenStates(screen);
     const isDefault = stateId === "default";
     this.appendSection(panel, "SCREEN STATE");
-    this.renderScreenStateList(panel, screenStates, stateId, isDefault);
+    this.renderScreenStateList(panel, screenStates, stateId);
     this.renderScreenStateChanges(panel, screen, screenEntry, stateId, isDefault);
   }
 
@@ -606,25 +603,7 @@ export class InspectorRenderer {
     createWorkflowButton.addEventListener("click", () =>
       services.createWorkflowForScreen().catch(services.showFatalError)
     );
-    const deleteWorkflowButton = services.element(
-      "button",
-      "spec-action-button workflow-delete-button",
-      "Delete"
-    );
-    deleteWorkflowButton.type = "button";
-    deleteWorkflowButton.disabled = true;
-    deleteWorkflowButton.setAttribute("aria-label", "Delete selected workflow");
-    deleteWorkflowButton.title = "Select a workflow to delete";
-    deleteWorkflowButton.addEventListener("click", () => {
-      const filePath = this.selectedWorkflowPath;
-      if (!filePath) return;
-      services.deleteWorkflow(filePath)
-        .then((deleted) => {
-          if (deleted) this.selectedWorkflowPath = null;
-        })
-        .catch(services.showFatalError);
-    });
-    workflowActions.append(createWorkflowButton, deleteWorkflowButton);
+    workflowActions.append(createWorkflowButton);
     workflowsHeader.append(workflowActions);
     const workflowList = services.element("div", "screen-state-list");
     workflowList.setAttribute("role", "list");
@@ -643,10 +622,6 @@ export class InspectorRenderer {
       this.selectedWorkflowScreenFile = screenFile;
     }
     const workflowRows = [];
-    deleteWorkflowButton.disabled = this.selectedWorkflowPath === null;
-    deleteWorkflowButton.title = deleteWorkflowButton.disabled
-      ? "Select a workflow to delete"
-      : `Delete ${this.selectedWorkflowPath}`;
     if (!workflowPaths.length) {
       workflowList.append(services.element(
         "p",
@@ -656,17 +631,22 @@ export class InspectorRenderer {
       return;
     }
     for (const filePath of workflowPaths) {
-      const workflowButton = services.element(
-        "button",
-        "screen-state-select",
-        filePath.slice(screenWorkflowPrefix.length).replace(/\.mmd$/i, "")
-      );
+      const workflowName = filePath.slice(screenWorkflowPrefix.length).replace(/\.mmd$/i, "");
+      const workflowButton = services.element("button", "screen-state-select", workflowName);
       workflowButton.type = "button";
-      workflowButton.setAttribute("aria-label", `Select workflow ${filePath}`);
+      workflowButton.setAttribute("aria-label", `Open workflow ${filePath}`);
       workflowButton.setAttribute(
         "aria-pressed",
         String(filePath === this.selectedWorkflowPath)
       );
+      const deleteButton = services.element(
+        "button",
+        "workflow-delete-button",
+        "Delete"
+      );
+      deleteButton.type = "button";
+      deleteButton.setAttribute("aria-label", `Delete workflow ${filePath}`);
+      deleteButton.title = `Delete ${workflowName}`;
       const workflowItem = services.element("div", "screen-state-row workflow-selector-row");
       workflowItem.dataset.workflowPath = filePath;
       workflowItem.setAttribute("role", "listitem");
@@ -674,19 +654,25 @@ export class InspectorRenderer {
       workflowButton.addEventListener("click", () => {
         this.selectedWorkflowPath = filePath;
         this.selectedWorkflowScreenFile = screenFile;
-        for (const row of workflowRows) {
+        for (const { row, button } of workflowRows) {
           const selected = row.dataset.workflowPath === filePath;
           row.classList.toggle("selected", selected);
-          row.children[0].setAttribute("aria-pressed", String(selected));
+          button.setAttribute("aria-pressed", String(selected));
         }
-        deleteWorkflowButton.disabled = false;
-        deleteWorkflowButton.title = `Delete ${filePath}`;
-        this.keepScreenDetails = true;
         services.renderWorkflowEditor(filePath, state.activeScreenIndex)
           .catch(services.showFatalError);
       });
-      workflowItem.append(workflowButton);
-      workflowRows.push(workflowItem);
+      deleteButton.addEventListener("click", () => {
+        services.deleteWorkflow(filePath)
+          .then((deleted) => {
+            if (deleted && this.selectedWorkflowPath === filePath) {
+              this.selectedWorkflowPath = null;
+            }
+          })
+          .catch(services.showFatalError);
+      });
+      workflowItem.append(workflowButton, deleteButton);
+      workflowRows.push({ row: workflowItem, button: workflowButton });
       workflowList.append(workflowItem);
     }
   }
@@ -1185,18 +1171,6 @@ export class InspectorRenderer {
       row,
       !context.structureEditable
     ));
-    const placementId = getScreenPlacementIdPath(
-      context.screen.materials || [],
-      path
-    )?.join(".");
-    if (placementId) {
-      row.append(this.createWorkflowTargetDragHandle({
-        kind: "placement",
-        screenId: context.screen.id,
-        stateId: context.activeStateId,
-        placementId
-      }, `Drag ${placementId} target to a workflow node`));
-    }
     if (group) row.append(this.createPlacementExpandButton(material, context));
     row.append(this.createPlacementSelectButton(material, path, group, row));
     row.append(this.createPlacementVisibilityButton(material, context));
@@ -1381,25 +1355,6 @@ export class InspectorRenderer {
     return handle;
   }
 
-  /** Creates a drag source for attaching a Screen target to a workflow node. */
-  createWorkflowTargetDragHandle(target, label) {
-    const handle = this.services.element(
-      "button",
-      "workflow-target-drag-handle",
-      "↗"
-    );
-    handle.type = "button";
-    handle.draggable = true;
-    handle.title = label;
-    handle.setAttribute("aria-label", label);
-    handle.addEventListener("dragstart", (event) => {
-      if (!event.dataTransfer) return;
-      event.dataTransfer.setData(WORKFLOW_TARGET_DRAG_TYPE, JSON.stringify(target));
-      event.dataTransfer.effectAllowed = "copy";
-    });
-    return handle;
-  }
-
   /** Registers event listeners for drop target interactions. */
   bindDropTarget(target, handlers) {
     this.dropTargets.add(target);
@@ -1511,14 +1466,13 @@ export class InspectorRenderer {
   }
 
   /** Renders the screen state list from the current editor data. */
-  renderScreenStateList(panel, screenStates, stateId, isDefault) {
+  renderScreenStateList(panel, screenStates, stateId) {
     const { services } = this;
     const screenStatesBox = services.element("section", "screen-property-box");
     const screenStatesHeader = services.element("div", "screen-editor-box-header");
     screenStatesHeader.append(services.element("h3", "screen-editor-box-title", "Screen States"));
     const actions = services.element("div", "screen-editor-box-actions");
     actions.append(this.createAddScreenStateButton());
-    actions.append(this.createDeleteScreenStateButton(stateId, isDefault));
     screenStatesHeader.append(actions);
     const stateList = this.createScreenStateRows(screenStates, stateId);
     screenStatesBox.append(screenStatesHeader, stateList);
@@ -1538,15 +1492,14 @@ export class InspectorRenderer {
   }
 
   /** Creates the action for deleting the selected named Screen state. */
-  createDeleteScreenStateButton(stateId, isDefault) {
+  createDeleteScreenStateButton(screenState) {
     const { services } = this;
-    const button = services.element("button", "spec-action-button screen-state-delete", "Delete");
+    const button = services.element("button", "screen-state-delete", "Delete");
     button.type = "button";
-    button.setAttribute("aria-label", "Delete selected Screen State");
-    button.disabled = isDefault;
-    button.title = isDefault ? "The Default Screen State cannot be deleted." : "";
+    button.setAttribute("aria-label", `Delete Screen State ${screenState.name}`);
+    button.title = `Delete ${screenState.name}`;
     button.addEventListener("click", () => {
-      if (!isDefault) services.deletePreviewState(stateId).catch(services.showFatalError);
+      services.deletePreviewState(screenState.id).catch(services.showFatalError);
     });
     return button;
   }
@@ -1558,19 +1511,23 @@ export class InspectorRenderer {
     stateList.setAttribute("role", "list");
     stateList.setAttribute("aria-label", "Screen States");
     for (const screenState of screenStates) {
-      const stateLabel = screenState.id === "default" ? "Default" : screenState.name;
+      const isDefault = screenState.id === "default";
+      const stateLabel = isDefault ? "Default" : screenState.name;
       const row = services.element(
         "div",
-        `screen-state-row${screenState.id === stateId ? " selected" : ""}`
+        `screen-state-row${screenState.id === stateId ? " selected" : ""}` +
+          `${isDefault ? " default-screen-state-row" : ""}`
       );
       row.setAttribute("role", "listitem");
       const select = services.element("button", "screen-state-select", stateLabel);
       select.type = "button";
+      select.setAttribute("aria-label", `Select Screen State ${stateLabel}`);
       select.setAttribute("aria-pressed", String(screenState.id === stateId));
       select.addEventListener("click", () =>
         services.switchPreviewState(screenState.id).catch(services.showFatalError)
       );
       row.append(select);
+      if (!isDefault) row.append(this.createDeleteScreenStateButton(screenState));
       stateList.append(row);
     }
     return stateList;
@@ -2290,6 +2247,15 @@ export class InspectorRenderer {
   /** Adds the section for the current editor state. */
   appendSection(parent, title) {
     parent.append(this.services.element("div", "section-title", title));
+  }
+
+  /** Adds a visually separated section heading to selected workflow node Details. */
+  appendWorkflowNodeSection(parent, title) {
+    parent.append(this.services.element(
+      "div",
+      "section-title workflow-node-section-title",
+      title
+    ));
   }
 
   /** Adds the detail for the current editor state. */

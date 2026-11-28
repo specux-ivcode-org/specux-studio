@@ -419,34 +419,6 @@
               </svg>
             </button>
           </div>
-          <div class="screen-selection-tools" role="group" aria-label="Canvas navigation" data-overflow-group data-overflow-priority="2">
-            <button
-              class="screen-selection-tool-button"
-              type="button"
-              data-pan-tool
-              aria-label="Pan"
-              title="Pan"
-              aria-pressed="false"
-            >Pan</button>
-          </div>
-          <div class="screen-selection-tools" role="group" aria-label="Placement actions" data-overflow-group data-overflow-priority="2">
-            <button
-              class="screen-selection-tool-button screen-action-toggle-button"
-              type="button"
-              data-canvas-action="move"
-              aria-label="Move placements"
-              title="Move placements"
-              aria-pressed="true"
-            >Move</button>
-            <button
-              class="screen-selection-tool-button screen-action-toggle-button"
-              type="button"
-              data-canvas-action="rotate"
-              aria-label="Rotate placements"
-              title="Rotate placements"
-              aria-pressed="true"
-            >Rotate</button>
-          </div>
           <div class="screen-selection-tools" role="group" aria-label="Canvas resize mode" data-overflow-group data-overflow-priority="2">
             <button
               class="screen-selection-tool-button screen-scale-type-button"
@@ -512,6 +484,14 @@
                 <path d="M3 8h10M8 3v10"></path>
               </svg>
             </button>
+            <button
+              class="screen-zoom-button screen-fit-button"
+              id="screen-canvas-fit-view"
+              data-overflow-label="Fit"
+              type="button"
+              aria-label="Fit all visible placements in the viewport"
+              title="Fit all visible placements in the viewport"
+            >Fit</button>
             <button
               class="screen-zoom-button screen-grid-toggle"
               id="screen-canvas-grid-toggle"
