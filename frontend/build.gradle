@@ -1,0 +1,51 @@
+plugins {
+    id 'java-library'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+def requiredVendorFiles = [
+    file('node_modules/mermaid/dist/mermaid.esm.min.mjs'),
+    file('node_modules/html2canvas/dist/html2canvas.min.js'),
+    file('node_modules/yaml/browser/index.js')
+]
+
+tasks.register('verifyVendorFiles') {
+    doLast {
+        def missingFiles = requiredVendorFiles.findAll { !it.isFile() }
+        if (!missingFiles.isEmpty()) {
+            throw new GradleException(
+                "Frontend vendor assets are missing. Run 'npm --prefix frontend ci' first. Missing: " +
+                    missingFiles.collect { it.relativeTo(rootProject.projectDir) }.join(', ')
+            )
+        }
+    }
+}
+
+tasks.named('processResources') {
+    dependsOn tasks.named('verifyVendorFiles')
+
+    from(projectDir) {
+        into 'static'
+        include 'app.mjs', 'index.html', '*.css', '*workbench.html'
+        include 'browser/**', 'examples/**', 'icons/**'
+    }
+    from(rootProject.file('shared')) {
+        into 'static/shared'
+    }
+    from(file('node_modules/mermaid/dist')) {
+        into 'static/vendor/mermaid'
+    }
+    from(file('node_modules/html2canvas/dist')) {
+        into 'static/vendor/html2canvas'
+    }
+    from(file('node_modules/yaml')) {
+        into 'static/vendor/yaml'
+    }
+
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

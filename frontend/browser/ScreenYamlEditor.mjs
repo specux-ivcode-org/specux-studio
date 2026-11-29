@@ -103,7 +103,7 @@ export class ScreenYamlEditor {
   async prepareSource(screen) {
     const version = ++screen.yamlSerializeVersion;
     this.setStatus(screen, "Preparing YAML source...");
-    const response = await this.fetcher("/api/yaml/stringify", {
+    const response = await this.fetcher("/api/v1/files/yaml/stringify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ data: screen.data })
@@ -150,7 +150,7 @@ export class ScreenYamlEditor {
 
   /** Parses source text into the editor data structure it represents. */
   async parse(screen, source, version) {
-    const response = await this.fetcher("/api/yaml/parse", {
+    const response = await this.fetcher("/api/v1/files/yaml/parse", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source })

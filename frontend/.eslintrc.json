@@ -1,0 +1,19 @@
+{
+  "root": true,
+  "overrides": [
+    {
+      "files": ["**/*.mjs"],
+      "env": {
+        "browser": true,
+        "es2022": true
+      },
+      "parserOptions": {
+        "ecmaVersion": 2022,
+        "sourceType": "module"
+      },
+      "rules": {
+        "complexity": ["warn", 10]
+      }
+    }
+  ]
+}

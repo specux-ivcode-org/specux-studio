@@ -1,6 +1,6 @@
 # SpecUX Authoring Reference
 
-This reference is versioned with the SpecUX CLI. Read the target project's `specux` version from `project.yml` and use a CLI with the same value. Use `specux schema project`, `screen`, `material`, `theme`, `spec`, and `workflow` for the complete artifact schemas.
+This reference is versioned with the checked-in SpecUX schemas. Read the target project's `specux` version from `project.yml` and compare it with `GET /api/v1/version`. Use the bundled artifact schema files in the SpecUX skill; the backend does not serve schema guidance. Inspect `/v3/api-docs` for the local API operation contract.
 
 ## Project discovery
 
@@ -11,7 +11,7 @@ This reference is versioned with the SpecUX CLI. Read the target project's `spec
 
 ## Create or revise a Screen
 
-1. Read the relevant `specux schema` guidance before authoring or changing an artifact. This includes `project`, `screen`, `material`, `theme`, `spec`, and `workflow`.
+1. Read the relevant bundled schema file before authoring or changing an artifact: [`project.md`](project.md), [`screen.md`](screen.md), [`material.md`](material.md), [`theme.md`](theme.md), [`spec.md`](spec.md), or [`workflow.md`](workflow.md).
 2. A Screen ID belongs in `project.yml`, not the Screen YAML file. A Screen can be empty while it is being built. Create or reuse an STML Material template, then add an instance referencing it to the Screen's `materials` list.
 3. Define shared visual markup and YAML attribute mappings in the Material's STML file. Reference declared values as `${attributes.<name>}` in the HTML. Set instance-specific values in its `attributes` mapping and each Screen instance's absolute `position`, `size`, and optional `rotation`; instance data and transforms belong to the placement, not the shared Material.
 4. Materials are visual only: do not model inputs, actions, layout groups, or slots.
@@ -32,26 +32,26 @@ Before finishing, inspect the complete Screen and verify every Material referenc
 
 ## Validate, render, and coordinate with the editor
 
-1. Run `specux validate` and fix every reported issue.
+1. Call `GET /api/v1/validation` and fix every reported issue.
 2. Render each changed Screen to inspect the complete composition:
 
    ```sh
-   specux render <screen-id> --format image [--state <screen-state-id>] --output <image-file>
+   curl -fsS "http://127.0.0.1:3000/api/v1/render/<screen-id>?format=image&state=<screen-state-id>" --output <image-file>
    ```
 
-   Use `--format html` to inspect generated markup. If Chromium is not found, set `SPECUX_BROWSER` to its executable path.
-3. Before opening or refreshing the editor, run `specux server status`. If unavailable, start it with `specux server start`; keep it running. The default URL is `http://127.0.0.1:3000/`. Use `--port` or `--project` when needed.
-4. After direct project-file edits, run `specux server update` to notify connected browser tabs. Tabs with unsaved edits are left untouched and prompted to save or reset before refreshing.
+   Use `format=html` to inspect generated markup. If Chromium is not found, set `SPECUX_BROWSER` to its executable path.
+3. Before opening or refreshing the editor, check `GET /api/v1/status`. If unavailable, start the Spring Boot service and use its configured local URL.
+4. After direct project-file edits, call `POST /api/v1/editor/refresh` to notify connected browser tabs. Tabs with unsaved edits are left untouched and prompted to save or reset before refreshing.
 5. Do not report completion until validation succeeds and the rendered Screen has been checked when rendering is available. Clearly state any check that could not be run.
 
-Use `specux server selected` when the user asks about the browser editor's current selection or has drawn temporary Screen annotations; its JSON includes the marks, Material paths, and nearby target text when available. Use `specux render <screen> --format image --annotations --output <file>` to capture a full Screen image with the marks overlaid. Use `specux server annotations clear` to remove marks from the selected Screen when requested. Annotations are temporary server memory, not project files. Edit project files directly; the CLI provides schema guidance, validation, rendering, and editor coordination. Preserve unrelated user changes and avoid committing generated renders unless requested.
+Use `GET /api/v1/editor/state` when the user asks about the browser editor's current selection or has drawn temporary Screen annotations; its JSON includes the active editor state. Retrieve annotations with `GET /api/v1/editor/annotations?screenId=<screen-id>`. Render a full Screen image with annotations by adding `&annotations=true` to the render URL. Call `DELETE /api/v1/editor/annotations?screenId=<screen-id>` to clear annotations when requested. Annotations are temporary server memory, not project files. Edit project files directly through the documented API. Preserve unrelated user changes and avoid committing generated renders unless requested.
 
 ## Final validation checklist
 
 - [ ] Does every Material reference resolve to a valid STML definition with one HTML root element?
 - [ ] Does every Material have an absolute position and a valid size and rotation?
 - [ ] Are alternate visual states represented as Screen States with Material visibility?
-- [ ] Does the installed CLI version from `specux version` match the project's `specux` value?
-- [ ] Does `specux validate` succeed without errors?
+- [ ] Does `GET /api/v1/version` report the project's `specux` format version?
+- [ ] Does `GET /api/v1/validation` succeed without errors?
 - [ ] Have changed Screens been rendered and visually inspected when rendering is available?
 - [ ] Have changed project files been saved, and has the editor been refreshed or notified when applicable?

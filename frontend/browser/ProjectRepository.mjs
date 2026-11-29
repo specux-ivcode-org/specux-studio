@@ -73,7 +73,7 @@ export class ProjectRepository {
 
   /** Parses the yaml source into structured editor data. */
   async parseYamlSource(source, context) {
-    const response = await this.fetcher("/api/yaml/parse", {
+    const response = await this.fetcher("/api/v1/files/yaml/parse", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source })
@@ -96,7 +96,7 @@ export class ProjectRepository {
 
   /** Loads the project file paths into the editor state. */
   async loadProjectFilePaths() {
-    const response = await this.fetcher("/api/files");
+    const response = await this.fetcher("/api/v1/files");
     const result = await response.json();
     if (!response.ok) {
       throw new Error(result.error || `Could not list project files (HTTP ${response.status}).`);
@@ -128,7 +128,7 @@ export class ProjectRepository {
 
   /** Validates the project before it is applied or saved. */
   async validateProject() {
-    const response = await this.fetcher("/api/validation");
+    const response = await this.fetcher("/api/v1/validation");
     const result = await response.json();
     if (!response.ok) {
       throw new Error(result.error || `Could not validate project (HTTP ${response.status}).`);

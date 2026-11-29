@@ -981,7 +981,7 @@ export class ProjectPersistence {
   /** Sends a stable save snapshot to the project-file API. */
   async submitSaveSnapshot(snapshot, announce = true) {
     const { services } = this;
-    const response = await services.fetcher("/api/save", {
+    const response = await services.fetcher("/api/v1/files", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

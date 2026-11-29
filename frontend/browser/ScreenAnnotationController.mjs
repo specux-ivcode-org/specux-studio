@@ -89,7 +89,7 @@ export class ScreenAnnotationController {
       }
     });
     if (services.window.EventSource) {
-      this.eventSource = new services.window.EventSource("/api/events");
+      this.eventSource = new services.window.EventSource("/api/v1/editor/events");
       this.eventSource.addEventListener("annotations-updated", (event) => {
         let update;
         try {
@@ -226,7 +226,7 @@ export class ScreenAnnotationController {
 
   /** Clears the previous session annotations and resets its associated state. */
   async clearPreviousSessionAnnotations() {
-    const response = await this.services.fetcher("/api/annotations", { method: "DELETE" });
+    const response = await this.services.fetcher("/api/v1/editor/annotations", { method: "DELETE" });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   }
@@ -236,7 +236,7 @@ export class ScreenAnnotationController {
     if (!this.screenId) return;
     const version = ++this.loadVersion;
     const response = await this.services.fetcher(
-      `/api/annotations?screenId=${encodeURIComponent(this.screenId)}`
+      `/api/v1/editor/annotations?screenId=${encodeURIComponent(this.screenId)}`
     );
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
@@ -319,7 +319,7 @@ export class ScreenAnnotationController {
       previewStateId: this.services.getActivePreviewStateId?.(this.screenId) || "default"
     };
     const operation = this.saveQueue.then(async () => {
-      const response = await this.services.fetcher("/api/annotations", {
+      const response = await this.services.fetcher("/api/v1/editor/annotations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)

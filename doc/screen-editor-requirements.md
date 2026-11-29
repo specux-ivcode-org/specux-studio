@@ -150,4 +150,4 @@ When a Screen-editor requirement is added, changed, or removed, update this docu
 - [General Editor Requirements](editor.md): project-wide editing, save, error, and data-preservation requirements.
 - [Screen file schema](../schema/screen.md): YAML fields and validation rules for Screens, layers, placements, and Screen States.
 - [Screen workflow schema](../schema/workflow.md): Screen-scoped Mermaid workflows, explicit Screen State links, and secondary behavior-spec links.
-- [CLI documentation](cli.md): structured annotation handoff and annotated image rendering.
+- [Local API documentation](api.md): structured annotation handoff and Screen rendering.

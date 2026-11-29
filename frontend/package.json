@@ -1,0 +1,23 @@
+{
+  "name": "specux-editor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local SpecUX editor prototype and example project",
+  "scripts": {
+    "test:screen-canvas": "node --test test/screen-canvas-model.test.js test/screen-canvas-renderer.test.js test/screen-selection-controller.test.js test/screen-canvas-viewport.test.js test/material-canvas.test.js test/screen-groups.test.js test/screen-canvas-focus.test.mjs test/screen-canvas-placement-drop.test.mjs test/canvas-workbench-fixtures.test.js",
+    "test:workflow-canvas": "node --test test/workflow-canvas-model.test.js test/workflow-graph-model.test.js test/workflow-graph-editor.test.js test/workflow-canvas-host.test.js test/canvas-workbench-fixtures.test.js",
+    "test": "node --test \"test/**/*.test.js\" \"test/**/*.test.mjs\"",
+    "lint": "eslint . --ext .js,.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "html2canvas": "^1.4.1",
+    "mermaid": "^12.2.0",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "eslint": "^8.57.1"
+  }
+}

@@ -1661,7 +1661,7 @@ function selectRenderOnlyScreen() {
 /** Loads the render annotations into the editor state. */
 async function loadRenderAnnotations() {
   const annotationResponse = await fetch(
-    `/api/render-annotations?screenId=${encodeURIComponent(renderRequestedScreen)}`
+    `/api/v1/editor/render-annotations?screenId=${encodeURIComponent(renderRequestedScreen)}`
   );
   const annotationSet = await annotationResponse.json();
   if (!annotationResponse.ok) {
@@ -1987,7 +1987,7 @@ async function combinePreviewCanvases(canvases, mainBackground) {
 /** Updates the captured image for the current editor state. */
 async function uploadCapturedImage(request, image) {
   const response = await fetch(
-    `/api/editor-image?requestId=${encodeURIComponent(request.requestId)}` +
+    `/api/v1/editor/image?requestId=${encodeURIComponent(request.requestId)}` +
       `&clientId=${encodeURIComponent(editorClientId)}`,
     { method: "POST", headers: { "Content-Type": "image/png" }, body: image }
   );
@@ -1997,7 +1997,7 @@ async function uploadCapturedImage(request, image) {
 /** Updates the editor image capture failure for the current editor state. */
 async function reportEditorImageCaptureFailure(request, error) {
   try {
-    await fetch("/api/editor-image/failure", {
+    await fetch("/api/v1/editor/image/failure", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2037,7 +2037,7 @@ async function captureCurrentEditorImage(request) {
 }
 
 if (!isRenderOnly && typeof EventSource !== "undefined") {
-  const projectEvents = new EventSource("/api/events");
+  const projectEvents = new EventSource("/api/v1/editor/events");
   projectEvents.addEventListener("project-updated", refreshFromExternalChanges);
   projectEvents.addEventListener("capture-editor-image", (event) => {
     try {
@@ -2125,7 +2125,7 @@ async function renderScreen(index, options = {}) {
   const filePath = options.preserveWorkflow
     ? activeWorkflowPath
     : screens[index]?.file;
-  await screenAnnotationController?.fileLoaded(filePath);
+  if (!isRenderOnly) await screenAnnotationController?.fileLoaded(filePath);
   if (!options.preserveWorkflow) workflowEditor?.deactivate();
   await workspaceViewRenderer.renderScreen(index, options);
   renderSpecIndicators();
@@ -3007,7 +3007,7 @@ function createSelectionPayload(selection, details) {
 
 /** Updates the selection publication for the current editor state. */
 function queueSelectionPublication(payload) {
-  const operation = selectionPublishQueue.then(() => fetch("/api/selection", {
+  const operation = selectionPublishQueue.then(() => fetch("/api/v1/editor/selection", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
